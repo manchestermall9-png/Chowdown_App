@@ -36,7 +36,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.3 Files
+      - name: Generate Project Structure and Copy v9.12.4 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -52,14 +52,14 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.3
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.4
           # =========================================================
 
           import json, os, threading, socket, urllib.request, datetime, time
           from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
           from urllib.parse import urlparse
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.3"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.4"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -268,8 +268,6 @@ jobs:
                           status = "STOP"
                       elif raw_status == "YES":
                           status = "YES"
-                      elif raw_status in ("PENDING", "UNSET", "NO", ""):
-                          status = "PENDING"
                       else:
                           status = "PENDING"
                       order_cnt = int(v.get("order_count", 0) or 0)
@@ -375,7 +373,6 @@ jobs:
                   return False
               if st == "YES":
                   return True
-              # PENDING: allowed only if fewer than 3 orders
               return cnt < 3
 
           def should_include_opt_prompt(entry):
@@ -383,7 +380,6 @@ jobs:
               cnt = int(entry.get("order_count", 0) or 0)
               if st in ("YES", "STOP"):
                   return False
-              # PENDING: ask on orders 1, 2, and 3; stop asking from order 4+
               return cnt <= 3
 
           def get_phones_with_consent():
@@ -565,9 +561,9 @@ jobs:
                 useEffect(() => {
                   const fetchOrders = async () => {
                     try {
-                      const res = await fetch('/api/orders');
+                      const res = await fetch('/api/orders?t=' + Date.now(), { cache: 'no-store' });
                       if (res.ok) setOrders(await res.json());
-                      const stRes = await fetch('/api/store_config');
+                      const stRes = await fetch('/api/store_config?t=' + Date.now(), { cache: 'no-store' });
                       if (stRes.ok) {
                         const st = await stRes.json();
                         if (st.store_name) setStoreName(st.store_name);
@@ -621,7 +617,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.3</title>
+            <title>Chowdown v9.12.4</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -659,11 +655,19 @@ jobs:
               const { useState, useEffect, useMemo, useRef } = React;
               const { createRoot } = ReactDOM;
 
+              const apiGet = (url) => {
+                const sep = url.includes('?') ? '&' : '?';
+                return fetch(url + sep + '_ts=' + Date.now(), {
+                  cache: 'no-store',
+                  headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+                });
+              };
+
               function App() {
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.3");
+                const [appVersion, setAppVersion] = useState("v9.12.4");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [menu, setMenu] = useState([]);
@@ -675,9 +679,9 @@ jobs:
                 const [paymentMethod, setPaymentMethod] = useState("CASH");
                 const [customerPhone, setCustomerPhone] = useState("");
                 const [currentCounter, setCurrentCounter] = useState(1);
-                const [lastOrderNum, setLastOrderNum] = useState(null);
                 const [isOnline, setIsOnline] = useState(true);
                 const [kitchenStatusMsg, setKitchenStatusMsg] = useState("");
+                const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
 
                 const [storeName, setStoreName] = useState("CHOWDOWN POS");
                 const [storeNameInput, setStoreNameInput] = useState("CHOWDOWN POS");
@@ -738,7 +742,7 @@ jobs:
                 };
 
                 const refreshPhones = async () => {
-                  const pRes = await fetch('/api/phones');
+                  const pRes = await apiGet('/api/phones');
                   if (pRes.ok) {
                     const list = await pRes.json();
                     applyPhoneRecords(list);
@@ -754,20 +758,20 @@ jobs:
 
                   const fetchData = async () => {
                     try {
-                      const vRes = await fetch('/api/version');
+                      const vRes = await apiGet('/api/version');
                       if (vRes.ok) {
                         const vData = await vRes.json();
                         if (vData && vData.version) setAppVersion(vData.version);
                       }
 
-                      const infoRes = await fetch('/api/server_info');
+                      const infoRes = await apiGet('/api/server_info');
                       if (infoRes.ok) {
                         const infoData = await infoRes.json();
                         if (infoData && infoData.ip) setServerIp(infoData.ip);
                         if (infoData && infoData.port) setServerPort(String(infoData.port));
                       }
 
-                      const res = await fetch('/api/orders');
+                      const res = await apiGet('/api/orders');
                       if (res.ok) {
                         setOrders(await res.json());
                         setIsOnline(true);
@@ -775,11 +779,11 @@ jobs:
                         setIsOnline(false);
                       }
 
-                      const sRes = await fetch('/api/stock'); if (sRes.ok) setStock(await sRes.json());
-                      const mRes = await fetch('/api/menu'); if (mRes.ok) setMenu(await mRes.json());
-                      const cRes = await fetch('/api/categories'); if (cRes.ok) setCategories(await cRes.json());
+                      const sRes = await apiGet('/api/stock'); if (sRes.ok) setStock(await sRes.json());
+                      const mRes = await apiGet('/api/menu'); if (mRes.ok) setMenu(await mRes.json());
+                      const cRes = await apiGet('/api/categories'); if (cRes.ok) setCategories(await cRes.json());
 
-                      const cntRes = await fetch('/api/counter');
+                      const cntRes = await apiGet('/api/counter');
                       if (cntRes.ok) {
                         const cntData = await cntRes.json();
                         setCurrentCounter(cntData.counter);
@@ -787,16 +791,16 @@ jobs:
 
                       await refreshPhones();
 
-                      const salesHistRes = await fetch('/api/daily_sales');
+                      const salesHistRes = await apiGet('/api/daily_sales');
                       if (salesHistRes.ok) setDailySalesHistory(await salesHistRes.json());
 
-                      const stRes = await fetch('/api/store_config');
+                      const stRes = await apiGet('/api/store_config');
                       if (stRes.ok) {
                         const stData = await stRes.json();
                         if (stData.store_name) setStoreName(stData.store_name);
                       }
 
-                      const smsRes = await fetch('/api/sms_config');
+                      const smsRes = await apiGet('/api/sms_config');
                       if (smsRes.ok && !isEditingSmsRef.current) {
                         const smsData = await smsRes.json();
                         setSmsEnabled(!!smsData.sms_enabled);
@@ -839,7 +843,6 @@ jobs:
                 }, [cart, menu]);
 
                 const totalAmount = cartItems.reduce((sum, item) => sum + (item.qty * item.price), 0);
-                const activeOrderNumDisplay = lastOrderNum || currentCounter;
 
                 const triggerPrint = (orderNum, itemsList, totalVal, phoneVal, methodVal) => {
                   const now = new Date();
@@ -869,16 +872,27 @@ jobs:
                   text += `${boldOn}--------------------------------\\n${resetSize}${bigBoldOn}TOTAL: R${totalVal} (${payLabel})\\n${resetSize}${boldOn}================================\\n  Thank You For Eating With Us  \\nPlease collect your order at ${headerName}.\\n================================\\n\\n\\n${resetSize}`;
 
                   const rawUrl = "rawbt:data:text/plain;base64," + btoa(text);
-                  window.location.href = rawUrl;
+                  try {
+                    const a = document.createElement('a');
+                    a.href = rawUrl;
+                    a.style.display = 'none';
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                  } catch (err) {
+                    window.location.href = rawUrl;
+                  }
                 };
 
                 const sendOrderToKitchen = async () => {
-                  if (cartItems.length === 0) return;
+                  if (cartItems.length === 0 || isSubmittingOrder) return;
+                  setIsSubmittingOrder(true);
                   setKitchenStatusMsg("");
                   const nowStamp = new Date().toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
                   try {
                     const res = await fetch('/api/orders', {
                       method: 'POST',
+                      cache: 'no-store',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         items: cartItems,
@@ -891,21 +905,32 @@ jobs:
                     const jsonRes = await res.json();
                     if (jsonRes.ok) {
                       const sentMsg = `Order sent to kitchen (Order #${jsonRes.num} — ${paymentMethod}).`;
-                      setKitchenStatusMsg(sentMsg);
-                      setLastOrderNum(jsonRes.num);
-                      setCurrentCounter(jsonRes.num + 1);
-                      const sRes = await fetch('/api/stock');
-                      if (sRes.ok) setStock(await sRes.json());
                       setCart({});
                       setCustomerPhone("");
+                      setPaymentMethod("CASH");
+                      setKitchenStatusMsg(sentMsg);
+                      if (typeof jsonRes.next_counter === 'number') {
+                        setCurrentCounter(jsonRes.next_counter);
+                      } else {
+                        setCurrentCounter(jsonRes.num + 1);
+                      }
+                      if (Array.isArray(jsonRes.orders)) {
+                        setOrders(jsonRes.orders);
+                      } else {
+                        const oRes = await apiGet('/api/orders');
+                        if (oRes.ok) setOrders(await oRes.json());
+                      }
+                      const sRes = await apiGet('/api/stock');
+                      if (sRes.ok) setStock(await sRes.json());
                       setIsOnline(true);
-                      alert(sentMsg);
                     } else {
                       alert(jsonRes.error || 'Server error processing order');
                     }
                   } catch(e) {
                     setIsOnline(false);
                     alert('⚠️ Network Offline! Order failed to sync with server. Please check Wi-Fi connection.');
+                  } finally {
+                    setIsSubmittingOrder(false);
                   }
                 };
 
@@ -924,6 +949,7 @@ jobs:
 
                     const res = await fetch('/api/orders', {
                       method: 'POST',
+                      cache: 'no-store',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ ...updated, trigger_sms: isMarkingDone })
                     });
@@ -931,6 +957,9 @@ jobs:
                     if (res.ok) {
                       setIsOnline(true);
                       const out = await res.json();
+                      if (Array.isArray(out.orders)) {
+                        setOrders(out.orders);
+                      }
                       if (isMarkingDone && target.phone && target.phone.trim() !== '') {
                         if (out.sms_sent) {
                           alert(`[SMS SENT] Order #${orderNum} notification sent to ${target.phone}`);
@@ -940,7 +969,7 @@ jobs:
                       }
                     }
 
-                    const fetchRes = await fetch('/api/orders');
+                    const fetchRes = await apiGet('/api/orders');
                     if (fetchRes.ok) setOrders(await fetchRes.json());
                   } catch(err) {
                     setIsOnline(false);
@@ -958,7 +987,7 @@ jobs:
                   const newStock = { ...stock, [itemId]: Math.max(0, (stock[itemId] || 0) + delta) };
                   setStock(newStock);
                   try {
-                    await fetch('/api/stock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newStock) });
+                    await fetch('/api/stock', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newStock) });
                   } catch(e) {}
                 };
 
@@ -968,6 +997,7 @@ jobs:
                   try {
                     const res = await fetch('/api/store_config', {
                       method: 'POST',
+                      cache: 'no-store',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ store_name: cleaned })
                     });
@@ -991,6 +1021,7 @@ jobs:
                   try {
                     const res = await fetch('/api/sms_config', {
                       method: 'POST',
+                      cache: 'no-store',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ sms_enabled: smsEnabled, winsms_key: trimmedKey })
                     });
@@ -1014,8 +1045,8 @@ jobs:
                   const newMenu = [...menu, { id, name: newItemName, cat: newItemCat, price }];
                   const newStock = { ...stock, [id]: parseInt(newItemStock) || 10 };
                   try {
-                    await fetch('/api/menu', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newMenu) });
-                    await fetch('/api/stock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newStock) });
+                    await fetch('/api/menu', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newMenu) });
+                    await fetch('/api/stock', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newStock) });
                     setMenu(newMenu); setStock(newStock);
                     setNewItemName(""); setNewItemPrice("");
                     alert("Menu item added!");
@@ -1026,7 +1057,7 @@ jobs:
                   if (!window.confirm("Delete this menu item?")) return;
                   const newMenu = menu.filter(m => m.id !== id);
                   try {
-                    await fetch('/api/menu', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newMenu) });
+                    await fetch('/api/menu', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newMenu) });
                     setMenu(newMenu);
                   } catch(e) {}
                 };
@@ -1041,7 +1072,7 @@ jobs:
 
                   const updatedMenu = menu.map(m => m.id === item.id ? { ...m, name: newName.trim(), price: newPrice } : m);
                   try {
-                    await fetch('/api/menu', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatedMenu) });
+                    await fetch('/api/menu', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatedMenu) });
                     setMenu(updatedMenu);
                     alert("Menu item updated successfully!");
                   } catch(e) { alert("Failed to update menu item."); }
@@ -1055,7 +1086,7 @@ jobs:
                   if (categories.includes(formatted)) return alert("Category already exists");
                   const newCats = [...categories, formatted];
                   try {
-                    await fetch('/api/categories', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newCats) });
+                    await fetch('/api/categories', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newCats) });
                     setCategories(newCats); setNewCategoryName("");
                     alert("Category added!");
                   } catch(e) { alert("Failed to add category."); }
@@ -1072,8 +1103,8 @@ jobs:
                   const newCats = categories.map(c => c === oldCat ? formatted : c);
                   const updatedMenu = menu.map(m => m.cat === oldCat ? { ...m, cat: formatted } : m);
                   try {
-                    await fetch('/api/categories', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newCats) });
-                    await fetch('/api/menu', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatedMenu) });
+                    await fetch('/api/categories', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newCats) });
+                    await fetch('/api/menu', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatedMenu) });
                     setCategories(newCats);
                     setMenu(updatedMenu);
                     if (newItemCat === oldCat) setNewItemCat(formatted);
@@ -1087,8 +1118,8 @@ jobs:
                   const fallbackCat = remainingCats.length > 0 ? remainingCats[0] : "UNCATEGORIZED";
                   const updatedMenu = menu.map(m => m.cat === catToDelete ? { ...m, cat: fallbackCat } : m);
                   try {
-                    await fetch('/api/categories', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(remainingCats) });
-                    await fetch('/api/menu', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatedMenu) });
+                    await fetch('/api/categories', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(remainingCats) });
+                    await fetch('/api/menu', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatedMenu) });
                     setCategories(remainingCats);
                     setMenu(updatedMenu);
                     if (newItemCat === catToDelete) setNewItemCat(fallbackCat);
@@ -1102,8 +1133,8 @@ jobs:
                   const num = parseInt(val);
                   if (isNaN(num)) return alert("Invalid number");
                   try {
-                    await fetch('/api/counter', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ counter: num }) });
-                    setCurrentCounter(num); setLastOrderNum(null);
+                    await fetch('/api/counter', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ counter: num }) });
+                    setCurrentCounter(num);
                     alert("Order counter updated!");
                   } catch(e) { alert("Failed to update counter."); }
                 };
@@ -1111,10 +1142,10 @@ jobs:
                 const handleCashOutDay = async () => {
                   if (!window.confirm("Cash out the day? This will archive sales and reset active orders.")) return;
                   try {
-                    const res = await fetch('/api/counter', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ counter: currentCounter, reset_day: true }) });
+                    const res = await fetch('/api/counter', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ counter: currentCounter, reset_day: true }) });
                     if(res.ok) {
                       setOrders([]);
-                      const salesHistRes = await fetch('/api/daily_sales');
+                      const salesHistRes = await apiGet('/api/daily_sales');
                       if (salesHistRes.ok) setDailySalesHistory(await salesHistRes.json());
                       alert("Day's sales successfully cashed out and archived!");
                     }
@@ -1136,6 +1167,7 @@ jobs:
                   try {
                     const res = await fetch('/api/phones/delete', {
                       method: 'POST',
+                      cache: 'no-store',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ phone })
                     });
@@ -1191,6 +1223,7 @@ jobs:
                   try {
                     const res = await fetch('/api/bulk-sms', {
                       method: 'POST',
+                      cache: 'no-store',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ numbers: approvedNumbers, message: bulkSmsMessage })
                     });
@@ -1299,9 +1332,9 @@ jobs:
                           React.createElement('div', { style: { color: '#facc15' } }, 'R', item.price, ' (Stock: ', stock[item.id] || 0, ')')
                         ),
                         React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
-                          React.createElement('button', { className: 'btn btn-zinc', onClick: () => setCart(c => ({ ...c, [item.id]: Math.max(0, (c[item.id] || 0) - 1) })) }, '-'),
+                          React.createElement('button', { className: 'btn btn-zinc', onClick: () => { setKitchenStatusMsg(""); setCart(c => ({ ...c, [item.id]: Math.max(0, (c[item.id] || 0) - 1) })); } }, '-'),
                           React.createElement('span', { style: { fontSize: 18, fontWeight: 'bold', width: 20, textAlign: 'center' } }, cart[item.id] || 0),
-                          React.createElement('button', { className: 'btn btn-yellow', onClick: () => setCart(c => ({ ...c, [item.id]: (c[item.id] || 0) + 1 })) }, '+')
+                          React.createElement('button', { className: 'btn btn-yellow', onClick: () => { setKitchenStatusMsg(""); setCart(c => ({ ...c, [item.id]: (c[item.id] || 0) + 1 })); } }, '+')
                         )
                       )),
                       cartItems.length > 0 && React.createElement('div', { className: 'card', style: { border: '2px solid #facc15' } },
@@ -1323,14 +1356,14 @@ jobs:
                         React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, '📱 Customer Phone for Ready SMS'),
                         React.createElement('input', { type: 'tel', placeholder: 'e.g. 082 123 4567', value: customerPhone, onChange: e => setCustomerPhone(e.target.value) }),
                         React.createElement('div', { className: 'receipt' },
-                          React.createElement('div', { style: { fontWeight: 'bold' } }, storeName.toUpperCase() + ' — ORDER #' + activeOrderNumDisplay + ' [' + paymentMethod + ']'),
+                          React.createElement('div', { style: { fontWeight: 'bold' } }, storeName.toUpperCase() + ' — ORDER #' + currentCounter + ' [' + paymentMethod + ']'),
                           customerPhone && React.createElement('div', { className: 'receipt-phone' }, 'Phone: ' + customerPhone),
                           cartItems.map((ci, idx) => React.createElement('div', { key: idx }, ci.qty + 'x ' + ci.name + ' - R' + (ci.qty * ci.price))),
                           React.createElement('div', { style: { fontWeight: 'bold', marginTop: 6 } }, 'TOTAL: R' + totalAmount + ' (' + paymentMethod + ')')
                         ),
                         React.createElement('div', { style: { display: 'flex', gap: 10 } },
-                          React.createElement('button', { className: 'btn btn-zinc', style: { flex: 1, padding: 14 }, onClick: () => triggerPrint(activeOrderNumDisplay, cartItems, totalAmount, customerPhone, paymentMethod) }, '🖨️ Print'),
-                          React.createElement('button', { className: 'btn btn-green', style: { flex: 1, padding: 14 }, onClick: sendOrderToKitchen }, '➡️ Send to Kitchen')
+                          React.createElement('button', { type: 'button', className: 'btn btn-zinc', style: { flex: 1, padding: 14 }, onClick: () => triggerPrint(currentCounter, cartItems, totalAmount, customerPhone, paymentMethod) }, '🖨️ Print'),
+                          React.createElement('button', { type: 'button', disabled: isSubmittingOrder, className: 'btn btn-green', style: { flex: 1, padding: 14, opacity: isSubmittingOrder ? 0.6 : 1 }, onClick: sendOrderToKitchen }, isSubmittingOrder ? 'Sending...' : '➡️ Send to Kitchen')
                         )
                       )
                     ) : role === 'STOCK' ? React.createElement('div', null,
@@ -1634,6 +1667,9 @@ jobs:
                   body = json.dumps(payload).encode("utf-8")
                   self.send_response(code)
                   self.send_header("Content-Type", "application/json; charset=utf-8")
+                  self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                  self.send_header("Pragma", "no-cache")
+                  self.send_header("Expires", "0")
                   self.send_header("Content-Length", str(len(body)))
                   self.end_headers()
                   self.wfile.write(body)
@@ -1642,6 +1678,9 @@ jobs:
                   body = html_str.encode("utf-8")
                   self.send_response(code)
                   self.send_header("Content-Type", "text/html; charset=utf-8")
+                  self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                  self.send_header("Pragma", "no-cache")
+                  self.send_header("Expires", "0")
                   self.send_header("Content-Length", str(len(body)))
                   self.end_headers()
                   self.wfile.write(body)
@@ -1726,7 +1765,7 @@ jobs:
                                           res = send_sms(ck, msg)
                                           sms_sent = bool(res.get("ok"))
                                       break
-                              self._send_json(200, {"ok": True, "num": target_num, "sms_sent": sms_sent})
+                              self._send_json(200, {"ok": True, "num": target_num, "sms_sent": sms_sent, "orders": orders})
                               return
 
                           items = data.get("items", [])
@@ -1761,7 +1800,7 @@ jobs:
                           }
                           orders.append(new_order)
                           save(F_ORD, orders)
-                          self._send_json(200, {"ok": True, "num": order_num})
+                          self._send_json(200, {"ok": True, "num": order_num, "next_counter": counter, "orders": orders})
 
                   elif path == "/api/stock":
                       with lock:
@@ -1923,8 +1962,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 91203
-                  versionName "9.12.3"
+                  versionCode 91204
+                  versionName "9.12.4"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2009,11 +2048,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.3 AAB
+      - name: Build Signed Release v9.12.4 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.3_AAB
+          name: Chowdown_v9.12.4_AAB
           path: app/build/outputs/bundle/release/*.aab
