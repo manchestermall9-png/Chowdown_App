@@ -36,7 +36,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.2 Files
+      - name: Generate Project Structure and Copy v9.12.3 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -52,14 +52,14 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.2
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.3
           # =========================================================
 
-          import json, os, threading, socket, urllib.request, datetime
+          import json, os, threading, socket, urllib.request, datetime, time
           from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
           from urllib.parse import urlparse
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.2"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.3"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -75,6 +75,7 @@ jobs:
           F_CNT = os.path.join(DIR, "counter.json")
           F_PHN = os.path.join(DIR, "phone_numbers.txt")
           F_CONSENT = os.path.join(DIR, "phone_consents.json")
+          F_SMS_STATE = os.path.join(DIR, "winsms_sync_state.json")
           F_SALES = os.path.join(DIR, "daily_sales.json")
           F_SMS = os.path.join(DIR, "sms_config.json")
           F_STORE = os.path.join(DIR, "store_config.json")
@@ -156,6 +157,9 @@ jobs:
 
           if not os.path.exists(F_CONSENT):
               save(F_CONSENT, {})
+
+          if not os.path.exists(F_SMS_STATE):
+              save(F_SMS_STATE, {"processed_ids": []})
 
           lock = threading.Lock()
           _server_guard_lock = threading.Lock()
@@ -259,15 +263,30 @@ jobs:
                   if not ck:
                       continue
                   if isinstance(v, dict):
-                      status = str(v.get("status", "") or "").upper()
-                      if status not in ("YES", "NO"):
-                          status = "YES" if v.get("marketing") is True else ("NO" if v.get("marketing") is False else "UNSET")
+                      raw_status = str(v.get("status", "") or "").upper()
+                      if raw_status == "STOP":
+                          status = "STOP"
+                      elif raw_status == "YES":
+                          status = "YES"
+                      elif raw_status in ("PENDING", "UNSET", "NO", ""):
+                          status = "PENDING"
+                      else:
+                          status = "PENDING"
+                      order_cnt = int(v.get("order_count", 0) or 0)
                       cleaned_map[ck] = {
                           "status": status,
+                          "order_count": order_cnt,
                           "updated_at": str(v.get("updated_at", "") or "")
                       }
-                  elif isinstance(v, str) and v.upper() in ("YES", "NO"):
-                      cleaned_map[ck] = {"status": v.upper(), "updated_at": ""}
+                  elif isinstance(v, str):
+                      u = v.upper()
+                      if u == "STOP":
+                          st = "STOP"
+                      elif u == "YES":
+                          st = "YES"
+                      else:
+                          st = "PENDING"
+                      cleaned_map[ck] = {"status": st, "order_count": 0, "updated_at": ""}
               return cleaned_map
 
           def get_cleaned_phones():
@@ -290,26 +309,51 @@ jobs:
                       out.write(p + "\n")
               return unique_sorted
 
-          def record_phone_consent(phone_str, status_val):
+          def ensure_phone_entry(phone_str):
               ck = clean_phone_number(phone_str)
               if not ck:
-                  return get_phones_with_consent()
-              norm = str(status_val or "").upper()
-              if norm not in ("YES", "NO"):
-                  return get_phones_with_consent()
-
+                  return ""
               consents = load_consents_map()
-              consents[ck] = {
-                  "status": norm,
-                  "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-              }
-              save(F_CONSENT, consents)
-
+              if ck not in consents:
+                  consents[ck] = {
+                      "status": "PENDING",
+                      "order_count": 0,
+                      "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+                  }
+                  save(F_CONSENT, consents)
               current_phones = get_cleaned_phones()
               if ck not in current_phones:
                   current_phones.append(ck)
                   write_phones_file(current_phones)
+              return ck
 
+          def record_phone_order(phone_str):
+              ck = ensure_phone_entry(phone_str)
+              if not ck:
+                  return
+              consents = load_consents_map()
+              entry = consents.get(ck, {"status": "PENDING", "order_count": 0, "updated_at": ""})
+              entry["order_count"] = int(entry.get("order_count", 0) or 0) + 1
+              entry["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+              consents[ck] = entry
+              save(F_CONSENT, consents)
+
+          def record_phone_consent(phone_str, status_val):
+              ck = ensure_phone_entry(phone_str)
+              if not ck:
+                  return get_phones_with_consent()
+              norm = str(status_val or "").upper()
+              if norm not in ("YES", "STOP", "PENDING"):
+                  return get_phones_with_consent()
+
+              consents = load_consents_map()
+              prev = consents.get(ck, {"order_count": 0})
+              consents[ck] = {
+                  "status": norm,
+                  "order_count": int(prev.get("order_count", 0) or 0),
+                  "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+              }
+              save(F_CONSENT, consents)
               return get_phones_with_consent()
 
           def delete_phone_number(target_phone):
@@ -324,19 +368,137 @@ jobs:
                   save(F_CONSENT, consents)
               return get_phones_with_consent()
 
+          def is_bulk_eligible(entry):
+              st = str(entry.get("status", "PENDING") or "PENDING").upper()
+              cnt = int(entry.get("order_count", 0) or 0)
+              if st == "STOP":
+                  return False
+              if st == "YES":
+                  return True
+              # PENDING: allowed only if fewer than 3 orders
+              return cnt < 3
+
+          def should_include_opt_prompt(entry):
+              st = str(entry.get("status", "PENDING") or "PENDING").upper()
+              cnt = int(entry.get("order_count", 0) or 0)
+              if st in ("YES", "STOP"):
+                  return False
+              # PENDING: ask on orders 1, 2, and 3; stop asking from order 4+
+              return cnt <= 3
+
           def get_phones_with_consent():
               phones = get_cleaned_phones()
               consents = load_consents_map()
               records = []
               for p in phones:
                   c = consents.get(p, {})
-                  st = c.get("status", "UNSET")
+                  st = str(c.get("status", "PENDING") or "PENDING").upper()
+                  cnt = int(c.get("order_count", 0) or 0)
                   records.append({
                       "phone": p,
                       "consent": st,
+                      "order_count": cnt,
+                      "bulk_eligible": is_bulk_eligible({"status": st, "order_count": cnt}),
                       "updated_at": c.get("updated_at", "")
                   })
               return records
+
+          def parse_reply_status(msg_text):
+              txt = str(msg_text or "").strip().upper()
+              if not txt:
+                  return None
+              tokens = txt.replace(",", " ").replace(".", " ").replace("!", " ").split()
+              if "STOP" in tokens or "UNSUBSCRIBE" in tokens or txt.startswith("STOP"):
+                  return "STOP"
+              if "YES" in tokens or txt.startswith("YES"):
+                  return "YES"
+              return None
+
+          def sync_winsms_replies_locked():
+              sms_cfg = load_sms_config()
+              if not sms_cfg.get("sms_enabled") or not sms_cfg.get("winsms_key"):
+                  return 0
+              api_key = sms_cfg["winsms_key"]
+              try:
+                  req = urllib.request.Request(
+                      "https://api.winsms.co.za/api/rest/v1/sms/incoming",
+                      method="GET"
+                  )
+                  req.add_header("AUTHORIZATION", api_key)
+                  req.add_header("Accept", "application/json")
+                  raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8")
+                  payload = json.loads(raw) if raw else {}
+              except Exception:
+                  return 0
+
+              incoming_list = []
+              if isinstance(payload, list):
+                  incoming_list = payload
+              elif isinstance(payload, dict):
+                  for key in ("incomingMessages", "messages", "data", "items"):
+                      if isinstance(payload.get(key), list):
+                          incoming_list = payload[key]
+                          break
+
+              if not incoming_list:
+                  return 0
+
+              state = load_json_safe(F_SMS_STATE, {"processed_ids": []})
+              processed_set = set(str(x) for x in (state.get("processed_ids") or []))
+              consents = load_consents_map()
+              updated_count = 0
+
+              for idx, item in enumerate(incoming_list):
+                  if not isinstance(item, dict):
+                      continue
+                  msg_id = str(
+                      item.get("id")
+                      or item.get("messageId")
+                      or item.get("incomingId")
+                      or f"{item.get('mobileNumber', '')}_{item.get('receiveDate', '')}_{item.get('message', '')}_{idx}"
+                  )
+                  if msg_id in processed_set:
+                      continue
+
+                  sender_raw = (
+                      item.get("mobileNumber")
+                      or item.get("from")
+                      or item.get("sender")
+                      or item.get("phoneNumber")
+                      or ""
+                  )
+                  body_raw = item.get("message") or item.get("text") or item.get("body") or ""
+                  ck = clean_phone_number(sender_raw)
+                  detected = parse_reply_status(body_raw)
+
+                  if ck and detected in ("YES", "STOP"):
+                      prev = consents.get(ck, {"order_count": 0})
+                      consents[ck] = {
+                          "status": detected,
+                          "order_count": int(prev.get("order_count", 0) or 0),
+                          "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+                      }
+                      current_phones = get_cleaned_phones()
+                      if ck not in current_phones:
+                          current_phones.append(ck)
+                          write_phones_file(current_phones)
+                      updated_count += 1
+
+                  processed_set.add(msg_id)
+
+              if updated_count > 0:
+                  save(F_CONSENT, consents)
+              save(F_SMS_STATE, {"processed_ids": list(processed_set)[-2000:]})
+              return updated_count
+
+          def _winsms_poller_loop():
+              while True:
+                  try:
+                      with lock:
+                          sync_winsms_replies_locked()
+                  except Exception:
+                      pass
+                  time.sleep(30)
 
           def send_sms(phone, msg):
               if not phone:
@@ -459,7 +621,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.2</title>
+            <title>Chowdown v9.12.3</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -501,7 +663,7 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.2");
+                const [appVersion, setAppVersion] = useState("v9.12.3");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [menu, setMenu] = useState([]);
@@ -512,7 +674,6 @@ jobs:
                 const [cart, setCart] = useState({});
                 const [paymentMethod, setPaymentMethod] = useState("CASH");
                 const [customerPhone, setCustomerPhone] = useState("");
-                const [popiPromoConsent, setPopiPromoConsent] = useState(false);
                 const [currentCounter, setCurrentCounter] = useState(1);
                 const [lastOrderNum, setLastOrderNum] = useState(null);
                 const [isOnline, setIsOnline] = useState(true);
@@ -556,11 +717,18 @@ jobs:
                   const arr = Array.isArray(list) ? list : [];
                   const normalized = arr.map(item => {
                     if (typeof item === 'string') {
-                      return { phone: item, consent: 'UNSET', updated_at: '' };
+                      return { phone: item, consent: 'PENDING', order_count: 0, bulk_eligible: true, updated_at: '' };
                     }
+                    const st = (item.consent || 'PENDING').toUpperCase();
+                    const cnt = Number(item.order_count || 0);
+                    const eligible = typeof item.bulk_eligible === 'boolean'
+                      ? item.bulk_eligible
+                      : (st === 'YES' || (st === 'PENDING' && cnt < 3));
                     return {
                       phone: item.phone || '',
-                      consent: item.consent || 'UNSET',
+                      consent: st,
+                      order_count: cnt,
+                      bulk_eligible: eligible,
                       updated_at: item.updated_at || ''
                     };
                   }).filter(r => r.phone);
@@ -717,8 +885,7 @@ jobs:
                         total: totalAmount,
                         payment_method: paymentMethod,
                         payment_time: nowStamp,
-                        phone: customerPhone.trim(),
-                        popi_marketing_consent: popiPromoConsent
+                        phone: customerPhone.trim()
                       })
                     });
                     const jsonRes = await res.json();
@@ -731,7 +898,6 @@ jobs:
                       if (sRes.ok) setStock(await sRes.json());
                       setCart({});
                       setCustomerPhone("");
-                      setPopiPromoConsent(false);
                       setIsOnline(true);
                       alert(sentMsg);
                     } else {
@@ -965,27 +1131,6 @@ jobs:
                   setSelectedPhones(newSelected);
                 };
 
-                const handleToggleConsent = async (phone, currentConsent) => {
-                  const nextStatus = currentConsent === 'YES' ? 'NO' : 'YES';
-                  try {
-                    const res = await fetch('/api/phones/consent', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ phone, consent: nextStatus })
-                    });
-                    if (res.ok) {
-                      setIsOnline(true);
-                      const data = await res.json();
-                      applyPhoneRecords(data.phones);
-                    } else {
-                      alert("Failed to update POPI permission.");
-                    }
-                  } catch (e) {
-                    setIsOnline(false);
-                    alert("⚠️ Network Offline! Could not update permission.");
-                  }
-                };
-
                 const handleDeletePhone = async (phone) => {
                   if (!window.confirm(`Delete ${phone} from saved numbers?`)) return;
                   try {
@@ -1023,17 +1168,23 @@ jobs:
                   if (selectedPhones.size === 0) return alert("Select at least one number.");
                   if (!bulkSmsMessage.trim()) return alert("Enter an SMS message.");
 
-                  const consentMap = new Map(phoneRecords.map(r => [r.phone, r.consent]));
-                  const approvedNumbers = Array.from(selectedPhones).filter(p => consentMap.get(p) === 'YES');
+                  const recordMap = new Map(phoneRecords.map(r => [r.phone, r]));
+                  const approvedNumbers = Array.from(selectedPhones).filter(p => {
+                    const rec = recordMap.get(p);
+                    if (!rec) return false;
+                    if (rec.consent === 'STOP') return false;
+                    if (rec.consent === 'YES') return true;
+                    return Number(rec.order_count || 0) < 3;
+                  });
                   const skippedCount = selectedPhones.size - approvedNumbers.length;
 
                   if (approvedNumbers.length === 0) {
-                    return alert("POPI check: None of the selected numbers are marked YES for marketing SMS.");
+                    return alert("Bulk SMS check: None of the selected numbers are eligible (STOP or 3+ orders without YES).");
                   }
 
                   const confirmMsg = skippedCount > 0
-                    ? `POPI check: ${skippedCount} number(s) without YES permission will be skipped. Send SMS to ${approvedNumbers.length} YES contact(s)?`
-                    : `Send SMS to ${approvedNumbers.length} YES contact(s)?`;
+                    ? `${skippedCount} number(s) (STOP or 3+ orders without YES) will be skipped. Send SMS to ${approvedNumbers.length} eligible contact(s)?`
+                    : `Send SMS to ${approvedNumbers.length} eligible contact(s)?`;
 
                   if (!window.confirm(confirmMsg)) return;
 
@@ -1045,7 +1196,7 @@ jobs:
                     });
                     const jsonRes = await res.json();
                     if (jsonRes.ok) {
-                      alert(`[SUCCESS] SMS sent to ${jsonRes.sent_count} YES contact(s)!`);
+                      alert(`[SUCCESS] SMS sent to ${jsonRes.sent_count} eligible contact(s)!`);
                       setSelectedPhones(new Set());
                       setBulkSmsMessage("");
                     } else {
@@ -1171,15 +1322,6 @@ jobs:
                         ),
                         React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, '📱 Customer Phone for Ready SMS'),
                         React.createElement('input', { type: 'tel', placeholder: 'e.g. 082 123 4567', value: customerPhone, onChange: e => setCustomerPhone(e.target.value) }),
-                        React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, cursor: 'pointer', fontSize: 13, color: '#e4e4e7' } },
-                          React.createElement('input', {
-                            type: 'checkbox',
-                            checked: popiPromoConsent,
-                            onChange: e => setPopiPromoConsent(e.target.checked),
-                            style: { width: 18, height: 18, margin: 0 }
-                          }),
-                          'POPI Permission: Customer says YES to specials/promo SMS (Order-ready SMS still sent)'
-                        ),
                         React.createElement('div', { className: 'receipt' },
                           React.createElement('div', { style: { fontWeight: 'bold' } }, storeName.toUpperCase() + ' — ORDER #' + activeOrderNumDisplay + ' [' + paymentMethod + ']'),
                           customerPhone && React.createElement('div', { className: 'receipt-phone' }, 'Phone: ' + customerPhone),
@@ -1387,9 +1529,9 @@ jobs:
                         )
                       )
                     ) : role === 'NUMBERS' ? React.createElement('div', null,
-                      React.createElement('h3', { style: { color: '#facc15' } }, 'Customer Contact List (POPI & Bulk SMS)'),
+                      React.createElement('h3', { style: { color: '#facc15' } }, 'Customer Contact List (Auto WinSMS Replies & Bulk SMS)'),
                       React.createElement('div', { className: 'card' },
-                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Compose Bulk SMS (YES Contacts Only)'),
+                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Compose Bulk SMS (YES or PENDING < 3 Orders Only)'),
                         React.createElement('textarea', { rows: 4, placeholder: 'Enter your custom SMS message here...', value: bulkSmsMessage, onChange: e => setBulkSmsMessage(e.target.value) }),
                         React.createElement('button', { className: 'btn btn-green', style: { width: '100%', marginTop: 10 }, onClick: sendBulkSms }, 'Send Bulk SMS')
                       ),
@@ -1403,36 +1545,36 @@ jobs:
                         ),
                         React.createElement('input', {
                           type: 'text',
-                          placeholder: 'Search phone number or YES / NO...',
+                          placeholder: 'Search phone number or YES / STOP / PENDING...',
                           value: phoneSearch,
                           onChange: e => setPhoneSearch(e.target.value)
                         }),
                         filteredPhoneRecords.map(rec => {
                           const isYes = rec.consent === 'YES';
-                          const isNo = rec.consent === 'NO';
-                          const boxLabel = isYes ? 'YES' : (isNo ? 'NO' : 'NO / YES');
+                          const isStop = rec.consent === 'STOP';
+                          const cnt = Number(rec.order_count || 0);
+                          const badgeText = isYes
+                            ? 'YES'
+                            : (isStop ? 'STOP' : ('PENDING (' + cnt + '/3)'));
                           return React.createElement('div', { key: rec.phone, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 0', borderBottom: '1px solid #27272a', flexWrap: 'wrap' } },
                             React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
                               React.createElement('input', { type: 'checkbox', checked: selectedPhones.has(rec.phone), onChange: () => togglePhoneSelection(rec.phone), style: { width: 18, height: 18, margin: 0 } }),
                               React.createElement('span', null, rec.phone)
                             ),
                             React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-                              React.createElement('button', {
-                                type: 'button',
-                                title: 'Tap to switch POPI permission between YES and NO',
-                                onClick: () => handleToggleConsent(rec.phone, rec.consent),
+                              React.createElement('span', {
                                 style: {
-                                  minWidth: 54,
+                                  minWidth: 88,
+                                  textAlign: 'center',
                                   padding: '6px 10px',
                                   borderRadius: 6,
                                   fontSize: 12,
                                   fontWeight: '700',
-                                  cursor: 'pointer',
-                                  background: isYes ? '#064e3b' : (isNo ? '#7f1d1d' : '#27272a'),
-                                  color: isYes ? '#6ee7b7' : (isNo ? '#fca5a5' : '#e4e4e7'),
-                                  border: '1px solid ' + (isYes ? '#10b981' : (isNo ? '#ef4444' : '#52525b'))
+                                  background: isYes ? '#064e3b' : (isStop ? '#7f1d1d' : '#451a03'),
+                                  color: isYes ? '#6ee7b7' : (isStop ? '#fca5a5' : '#fcd34d'),
+                                  border: '1px solid ' + (isYes ? '#10b981' : (isStop ? '#ef4444' : '#f59e0b'))
                                 }
-                              }, boxLabel),
+                              }, badgeText),
                               React.createElement('button', {
                                 type: 'button',
                                 className: 'btn btn-red',
@@ -1572,9 +1714,16 @@ jobs:
                                       orders[idx] = updated_order
                                       save(F_ORD, orders)
                                       if data.get("trigger_sms") and updated_order.get("phone"):
+                                          ck = clean_phone_number(updated_order.get("phone"))
+                                          consents = load_consents_map()
+                                          entry = consents.get(ck, {"status": "PENDING", "order_count": 1})
                                           st_name = load_store_config().get("store_name", "CHOWDOWN POS")
-                                          msg = f"{st_name}: Your order #{target_num} is ready for collection. Future Promos/Specials. Yes to opt in, Stop to opt out."
-                                          res = send_sms(updated_order.get("phone"), msg)
+                                          base_msg = f"{st_name}: Your order #{target_num} is ready for collection."
+                                          if should_include_opt_prompt(entry):
+                                              msg = f"{base_msg} Future Promos/Specials. Yes to opt in, Stop to opt out."
+                                          else:
+                                              msg = base_msg
+                                          res = send_sms(ck, msg)
                                           sms_sent = bool(res.get("ok"))
                                       break
                               self._send_json(200, {"ok": True, "num": target_num, "sms_sent": sms_sent})
@@ -1598,12 +1747,7 @@ jobs:
 
                           clean_ph = clean_phone_number(data.get("phone", ""))
                           if clean_ph:
-                              existing_phones = get_cleaned_phones()
-                              if clean_ph not in existing_phones:
-                                  existing_phones.append(clean_ph)
-                                  write_phones_file(existing_phones)
-                              if data.get("popi_marketing_consent"):
-                                  record_phone_consent(clean_ph, "YES")
+                              record_phone_order(clean_ph)
 
                           new_order = {
                               "num": order_num,
@@ -1673,6 +1817,7 @@ jobs:
 
                   elif path == "/api/bulk-sms":
                       with lock:
+                          sync_winsms_replies_locked()
                           numbers = data.get("numbers", [])
                           raw_msg = str(data.get("message", "") or "").strip()
                           if not numbers or not raw_msg:
@@ -1684,7 +1829,8 @@ jobs:
                           sent_count = 0
                           for num in numbers:
                               ck = clean_phone_number(num)
-                              if ck and consents.get(ck, {}).get("status") == "YES":
+                              entry = consents.get(ck)
+                              if ck and entry and is_bulk_eligible(entry):
                                   res = send_sms(ck, full_msg)
                                   if res.get("ok"):
                                       sent_count += 1
@@ -1700,6 +1846,7 @@ jobs:
                       return
                   _server_started = True
               _server_ip = detect_local_ip()
+              threading.Thread(target=_winsms_poller_loop, daemon=True).start()
               server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
               server.serve_forever()
 
@@ -1776,8 +1923,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 91202
-                  versionName "9.12.2"
+                  versionCode 91203
+                  versionName "9.12.3"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -1862,11 +2009,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.2 AAB
+      - name: Build Signed Release v9.12.3 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.2_AAB
+          name: Chowdown_v9.12.3_AAB
           path: app/build/outputs/bundle/release/*.aab
