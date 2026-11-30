@@ -49,7 +49,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
 
-    public static final String APP_VERSION = "v9.11.12";
+    public static final String APP_VERSION = "v9.12.2";
     private static final int LOCAL_PORT = 8080;
     private static final String RENEWAL_EMAIL = "willowton7@gmail.com";
 
@@ -68,12 +68,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        if (LicenseManager.isLicenseActive(this)) {
-            startPosApp();
-        } else {
-            showActivationDialog();
-        }
+        startPosApp();
     }
 
     private void showActivationDialog() {
@@ -469,9 +464,6 @@ public class MainActivity extends AppCompatActivity {
         private static final String PREFS_NAME = "pos_license_prefs";
         private static final String KEY_SAVED_LICENSE = "saved_license_key";
         private static final String KEY_LAST_SEEN_DATE = "last_seen_date_yyyymmdd";
-        private static final String[] WHITELISTED_DEVICE_IDS = {
-                "Bddb4abb6d76b0e8"
-        };
 
         public static class ValidationResult {
             public final boolean valid;
@@ -491,27 +483,7 @@ public class MainActivity extends AppCompatActivity {
             return androidId == null ? "unknown_device" : androidId.trim();
         }
 
-        private static boolean isWhitelistedDevice(Context context) {
-            String currentId = getDeviceId(context);
-            for (String id : WHITELISTED_DEVICE_IDS) {
-                if (id != null && id.trim().equalsIgnoreCase(currentId)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         public static ValidationResult activateKey(Context context, String rawKey) {
-            if (isWhitelistedDevice(context)) {
-                String cleanKey = rawKey == null ? "" : rawKey.trim().toUpperCase(Locale.US);
-                SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-                prefs.edit()
-                        .putString(KEY_SAVED_LICENSE, cleanKey)
-                        .putString(KEY_LAST_SEEN_DATE, formatYyyyMmDd(getTodayDateOnly()))
-                        .apply();
-                return new ValidationResult(true, "License activated successfully.");
-            }
-
             if (rawKey == null || rawKey.trim().isEmpty()) {
                 return new ValidationResult(false, "Please enter a license key.");
             }
@@ -570,10 +542,6 @@ public class MainActivity extends AppCompatActivity {
         }
 
         public static boolean isLicenseActive(Context context) {
-            if (isWhitelistedDevice(context)) {
-                return true;
-            }
-
             SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             Date todayDate = getTodayDateOnly();
             String todayStr = formatYyyyMmDd(todayDate);
@@ -620,10 +588,6 @@ public class MainActivity extends AppCompatActivity {
         }
 
         public static int getDaysUntilExpiration(Context context) {
-            if (isWhitelistedDevice(context)) {
-                return Integer.MAX_VALUE;
-            }
-
             SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             String savedKey = prefs.getString(KEY_SAVED_LICENSE, null);
             if (savedKey == null || savedKey.trim().isEmpty()) {
