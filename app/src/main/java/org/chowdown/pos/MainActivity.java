@@ -68,7 +68,12 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        startPosApp();
+
+        if (LicenseManager.isLicenseActive(this)) {
+            startPosApp();
+        } else {
+            showActivationDialog();
+        }
     }
 
     private void showActivationDialog() {
