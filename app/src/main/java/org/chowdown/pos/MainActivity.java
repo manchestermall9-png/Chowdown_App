@@ -1,658 +1,434 @@
 package org.chowdown.pos;
 
-import android.annotation.SuppressLint;
-import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
-import android.net.Uri;
+import android.graphics.Typeface;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
+import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.View;
-import android.webkit.JsResult;
+import android.view.ViewGroup;
 import android.webkit.WebChromeClient;
-import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.chaquo.python.PyException;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
 import java.io.File;
-import java.net.InetSocketAddress;
-import java.net.Socket;
+import java.io.FileReader;
+import java.io.FileWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.text.ParseException;
-import java.text.SimpleDateFormat;
-import java.util.Date;
+import java.time.LocalDate;
 import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
 
-    public static final String APP_VERSION = "v9.12.2";
-    private static final int LOCAL_PORT = 8080;
-    private static final String RENEWAL_EMAIL = "willowton7@gmail.com";
+    private static final String PREFS_NAME = "chowdown_license_prefs";
+    private static final String KEY_ACTIVATED_KEY = "activated_license_key";
+    private static final String KEY_EXPIRES_AT = "license_expires_at";
+    private static final String KEY_PERIOD_DAYS = "license_period_days";
+    private static final String KEY_STARTED_AT = "license_started_at";
 
-    private final ExecutorService pythonExecutor = Executors.newCachedThreadPool();
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private volatile boolean pythonStarted = false;
-    private volatile boolean pythonReady = false;
-
-    private FrameLayout rootLayout;
-    private LinearLayout loadingOverlay;
-    private ProgressBar spinner;
-    private TextView loadingText;
-    private Button retryButton;
     private WebView webView;
+    private File dataDir;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        if (LicenseManager.isLicenseActive(this)) {
-            startPosApp();
+        dataDir = new File(getFilesDir(), "Chowdown_Data");
+        if (!dataDir.exists()) {
+            dataDir.mkdirs();
+        }
+
+        if (isLicenseValid()) {
+            launchPosApp();
         } else {
-            showActivationDialog();
+            showLicenseActivationScreen();
         }
     }
 
-    private void showActivationDialog() {
-        String deviceId = LicenseManager.getDeviceId(this);
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle("App Activation Required (" + APP_VERSION + ")");
-        builder.setCancelable(false);
-
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (18 * getResources().getDisplayMetrics().density);
-        container.setPadding(pad, pad, pad, pad);
-
-        TextView idLabel = new TextView(this);
-        idLabel.setText("Device ID:\n" + deviceId);
-        idLabel.setTextIsSelectable(true);
-        idLabel.setPadding(0, 0, 0, pad / 2);
-        container.addView(idLabel);
-
-        final EditText keyInput = new EditText(this);
-        keyInput.setHint("Enter license key (YYYYMMDD-XXXXXXXXXXXX)");
-        keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
-        container.addView(keyInput);
-
-        builder.setView(container);
-
-        builder.setPositiveButton("Activate", (dialog, which) -> {
-            String enteredKey = keyInput.getText().toString().trim();
-            LicenseManager.ValidationResult result = LicenseManager.activateKey(this, enteredKey);
-            Toast.makeText(this, result.message, Toast.LENGTH_LONG).show();
-
-            if (result.valid) {
-                startPosApp();
-            } else {
-                showActivationDialog();
-            }
-        });
-
-        builder.setNegativeButton("Exit", (dialog, which) -> finish());
-
-        builder.show();
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private void ensurePosViewsCreated() {
-        if (rootLayout != null) {
-            return;
+    private String getDeviceId() {
+        String androidId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+        if (androidId == null || androidId.trim().isEmpty()) {
+            androidId = "UNKNOWN_DEVICE";
         }
-
-        rootLayout = new FrameLayout(this);
-
-        webView = new WebView(this);
-        WebSettings webSettings = webView.getSettings();
-        webSettings.setJavaScriptEnabled(true);
-        webSettings.setDomStorageEnabled(true);
-        webSettings.setDatabaseEnabled(true);
-        webSettings.setAllowFileAccess(true);
-        webSettings.setAllowContentAccess(true);
-        webSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
-                if (isFinishing() || isDestroyed()) {
-                    result.cancel();
-                    return true;
-                }
-                new AlertDialog.Builder(MainActivity.this)
-                        .setMessage(message)
-                        .setPositiveButton("OK", (d, w) -> result.confirm())
-                        .setOnCancelListener(d -> result.cancel())
-                        .show();
-                return true;
-            }
-
-            @Override
-            public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
-                if (isFinishing() || isDestroyed()) {
-                    result.cancel();
-                    return true;
-                }
-                new AlertDialog.Builder(MainActivity.this)
-                        .setMessage(message)
-                        .setPositiveButton("OK", (d, w) -> result.confirm())
-                        .setNegativeButton("Cancel", (d, w) -> result.cancel())
-                        .setOnCancelListener(d -> result.cancel())
-                        .show();
-                return true;
-            }
-        });
-
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return handleCustomSchemeUrl(request.getUrl() != null ? request.getUrl().toString() : "");
-            }
-
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return handleCustomSchemeUrl(url);
-            }
-
-            @Override
-            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
-                super.onPageStarted(view, url, favicon);
-                if (url != null && url.startsWith("http")) {
-                    showLoadingSpinner("Loading POS screen, please wait...", false);
-                }
-            }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                super.onPageFinished(view, url);
-                if (!pythonReady) {
-                    showLoadingSpinner("Finishing server startup, please wait...", false);
-                    return;
-                }
-                mainHandler.postDelayed(() -> {
-                    if (pythonReady && !isFinishing() && !isDestroyed()) {
-                        hideLoadingSpinner();
-                    }
-                }, 800);
-            }
-
-            @Override
-            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
-                super.onReceivedError(view, errorCode, description, failingUrl);
-                if (failingUrl != null && failingUrl.startsWith("rawbt:")) {
-                    handleCustomSchemeUrl(failingUrl);
-                    return;
-                }
-                if (!pythonReady) {
-                    showLoadingSpinner("Waiting for local POS server on port " + LOCAL_PORT + "...", true);
-                }
-            }
-        });
-
-        rootLayout.addView(
-                webView,
-                new FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                )
-        );
-
-        int pad = (int) (24 * getResources().getDisplayMetrics().density);
-        loadingOverlay = new LinearLayout(this);
-        loadingOverlay.setOrientation(LinearLayout.VERTICAL);
-        loadingOverlay.setGravity(Gravity.CENTER);
-        loadingOverlay.setBackgroundColor(Color.parseColor("#121212"));
-        loadingOverlay.setPadding(pad, pad, pad, pad);
-        loadingOverlay.setClickable(true);
-
-        spinner = new ProgressBar(this);
-        spinner.setIndeterminate(true);
-        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        spinnerParams.bottomMargin = (int) (16 * getResources().getDisplayMetrics().density);
-        loadingOverlay.addView(spinner, spinnerParams);
-
-        TextView titleView = new TextView(this);
-        titleView.setText("Loading POS (" + APP_VERSION + ")");
-        titleView.setTextColor(Color.WHITE);
-        titleView.setTextSize(18f);
-        titleView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        titleParams.bottomMargin = (int) (8 * getResources().getDisplayMetrics().density);
-        loadingOverlay.addView(titleView, titleParams);
-
-        loadingText = new TextView(this);
-        loadingText.setText("Starting local POS server, please wait...");
-        loadingText.setTextColor(Color.parseColor("#CCCCCC"));
-        loadingText.setTextSize(14f);
-        loadingText.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        textParams.bottomMargin = (int) (18 * getResources().getDisplayMetrics().density);
-        loadingOverlay.addView(loadingText, textParams);
-
-        retryButton = new Button(this);
-        retryButton.setText("Retry Startup");
-        retryButton.setVisibility(View.GONE);
-        retryButton.setOnClickListener(v -> {
-            pythonStarted = false;
-            pythonReady = false;
-            startPythonAndLoadUrl("http://127.0.0.1:" + LOCAL_PORT);
-        });
-        loadingOverlay.addView(retryButton);
-
-        rootLayout.addView(
-                loadingOverlay,
-                new FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                )
-        );
+        return androidId.trim().toUpperCase(Locale.US);
     }
 
-    private boolean handleCustomSchemeUrl(String url) {
-        if (url != null && url.startsWith("rawbt:")) {
-            try {
-                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(intent);
-            } catch (Exception e) {
-                Toast.makeText(
-                        this,
-                        "Please install and open RawBT to print receipts.",
-                        Toast.LENGTH_LONG
-                ).show();
+    private void syncFromLicenseConfigJson() {
+        try {
+            File licFile = new File(dataDir, "license_config.json");
+            if (!licFile.exists()) return;
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new FileReader(licFile))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line);
+                }
             }
-            return true;
-        }
-        return false;
-    }
+            JSONObject obj = new JSONObject(sb.toString());
+            String jsonExp = obj.optString("expires_at", "").trim();
+            String jsonKey = obj.optString("license_key", "").trim();
+            String jsonStart = obj.optString("started_at", "").trim();
+            int jsonDays = obj.optInt("period_days", 0);
 
-    private void showLoadingSpinner(String message, boolean showRetry) {
-        runOnUiThread(() -> {
-            if (loadingText != null && message != null) {
-                loadingText.setText(message);
+            if (!jsonExp.isEmpty()) {
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                String currentExp = prefs.getString(KEY_EXPIRES_AT, "");
+                if (currentExp.isEmpty() || jsonExp.compareTo(currentExp) >= 0) {
+                    SharedPreferences.Editor ed = prefs.edit();
+                    if (!jsonKey.isEmpty()) ed.putString(KEY_ACTIVATED_KEY, jsonKey);
+                    if (!jsonStart.isEmpty()) ed.putString(KEY_STARTED_AT, jsonStart);
+                    ed.putString(KEY_EXPIRES_AT, jsonExp);
+                    if (jsonDays > 0) ed.putInt(KEY_PERIOD_DAYS, jsonDays);
+                    ed.apply();
+                }
             }
-            if (spinner != null) {
-                spinner.setVisibility(showRetry ? View.GONE : View.VISIBLE);
-            }
-            if (retryButton != null) {
-                retryButton.setVisibility(showRetry ? View.VISIBLE : View.GONE);
-            }
-            if (loadingOverlay != null) {
-                loadingOverlay.setVisibility(View.VISIBLE);
-            }
-        });
-    }
-
-    private void hideLoadingSpinner() {
-        runOnUiThread(() -> {
-            if (loadingOverlay != null) {
-                loadingOverlay.setVisibility(View.GONE);
-            }
-        });
-    }
-
-    private String buildExpirationNotice(int daysLeft) {
-        if (daysLeft < 0 || daysLeft > 7) {
-            return null;
-        }
-        switch (daysLeft) {
-            case 7:
-                return "License notice: 7 days left before your activation key expires. Request a new activation code at " + RENEWAL_EMAIL + ".";
-            case 6:
-                return "License notice: 6 days left before your activation key expires. Request a new activation code at " + RENEWAL_EMAIL + ".";
-            case 5:
-                return "License notice: 5 days left before your activation key expires. Request a new activation code at " + RENEWAL_EMAIL + ".";
-            case 4:
-                return "License notice: 4 days left before your activation key expires. Request a new activation code at " + RENEWAL_EMAIL + ".";
-            case 3:
-                return "License notice: 3 days left before your activation key expires. Request a new activation code at " + RENEWAL_EMAIL + ".";
-            case 2:
-                return "License notice: 2 days left before your activation key expires. Request a new activation code at " + RENEWAL_EMAIL + ".";
-            case 1:
-                return "Urgent notice: Your activation key expires in 1 day (tomorrow)! Request a new code at " + RENEWAL_EMAIL + ".";
-            case 0:
-            default:
-                return "FINAL WARNING: Your activation key expires TODAY and the app will cease to work if not renewed! Contact " + RENEWAL_EMAIL + " for a new code.";
+        } catch (Exception ignored) {
         }
     }
 
-    private void startPosApp() {
-        ensurePosViewsCreated();
-        setContentView(rootLayout);
+    private boolean isLicenseValid() {
+        syncFromLicenseConfigJson();
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String savedKey = prefs.getString(KEY_ACTIVATED_KEY, "");
+        String expiresAtStr = prefs.getString(KEY_EXPIRES_AT, "");
+        int periodDays = prefs.getInt(KEY_PERIOD_DAYS, 0);
+        String startedAtStr = prefs.getString(KEY_STARTED_AT, "");
 
-        int daysLeft = LicenseManager.getDaysUntilExpiration(this);
-        String notice = buildExpirationNotice(daysLeft);
-        if (notice != null) {
-            Toast.makeText(this, notice, Toast.LENGTH_LONG).show();
+        if (savedKey == null || savedKey.trim().isEmpty() || expiresAtStr.isEmpty()) {
+            return false;
         }
 
-        showLoadingSpinner("Starting local POS server, please wait...", false);
-        startPythonAndLoadUrl("http://127.0.0.1:" + LOCAL_PORT);
-    }
-
-    private boolean isPortOpen(String host, int port) {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(host, port), 300);
+        try {
+            LocalDate expDate = LocalDate.parse(expiresAtStr);
+            if (LocalDate.now().isAfter(expDate)) {
+                return false;
+            }
+            writeLicenseConfigJson(savedKey, startedAtStr, expiresAtStr, periodDays > 0 ? periodDays : 30);
             return true;
         } catch (Exception e) {
             return false;
         }
     }
 
-    private void startPythonAndLoadUrl(String targetUrl) {
-        if (pythonStarted && Python.isStarted() && pythonReady) {
-            showLoadingSpinner("Opening POS screen...", false);
-            webView.loadUrl(targetUrl);
-            return;
+    private void showLicenseActivationScreen() {
+        final String deviceId = getDeviceId();
+
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setFillViewport(true);
+        scrollView.setBackgroundColor(Color.parseColor("#09090B"));
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        int pad = dp(24);
+        root.setPadding(pad, dp(40), pad, pad);
+        scrollView.addView(root);
+
+        TextView title = new TextView(this);
+        title.setText("CHOWDOWN POS");
+        title.setTextColor(Color.parseColor("#FACC15"));
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        root.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("License Activation Required");
+        subtitle.setTextColor(Color.parseColor("#E4E4E7"));
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setPadding(0, dp(6), 0, dp(24));
+        root.addView(subtitle);
+
+        LinearLayout idCard = new LinearLayout(this);
+        idCard.setOrientation(LinearLayout.VERTICAL);
+        idCard.setBackgroundColor(Color.parseColor("#18181B"));
+        idCard.setPadding(dp(18), dp(18), dp(18), dp(18));
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardParams.setMargins(0, 0, 0, dp(20));
+        idCard.setLayoutParams(cardParams);
+        root.addView(idCard);
+
+        TextView idLabel = new TextView(this);
+        idLabel.setText("YOUR DEVICE ID:");
+        idLabel.setTextColor(Color.parseColor("#A1A1AA"));
+        idLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        idLabel.setTypeface(null, Typeface.BOLD);
+        idCard.addView(idLabel);
+
+        TextView idValue = new TextView(this);
+        idValue.setText(deviceId);
+        idValue.setTextColor(Color.parseColor("#FACC15"));
+        idValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        idValue.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        idValue.setTextIsSelectable(true);
+        idValue.setPadding(0, dp(8), 0, dp(14));
+        idCard.addView(idValue);
+
+        Button copyBtn = new Button(this);
+        copyBtn.setText("📋 Copy Device ID");
+        copyBtn.setTextColor(Color.BLACK);
+        copyBtn.setBackgroundColor(Color.parseColor("#FACC15"));
+        copyBtn.setTypeface(null, Typeface.BOLD);
+        copyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        copyBtn.setPadding(dp(16), dp(12), dp(16), dp(12));
+        copyBtn.setOnClickListener(v -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                ClipData clip = ClipData.newPlainText("Chowdown Device ID", deviceId);
+                clipboard.setPrimaryClip(clip);
+                Toast.makeText(this, "Device ID copied: " + deviceId, Toast.LENGTH_SHORT).show();
+            }
+        });
+        idCard.addView(copyBtn);
+
+        TextView keyLabel = new TextView(this);
+        keyLabel.setText("Enter License Key:");
+        keyLabel.setTextColor(Color.parseColor("#FAFAFA"));
+        keyLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        keyLabel.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams keyLblParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        keyLblParams.setMargins(0, 0, 0, dp(8));
+        keyLabel.setLayoutParams(keyLblParams);
+        root.addView(keyLabel);
+
+        EditText keyInput = new EditText(this);
+        keyInput.setHint("Paste your license key here");
+        keyInput.setHintTextColor(Color.parseColor("#71717A"));
+        keyInput.setTextColor(Color.WHITE);
+        keyInput.setBackgroundColor(Color.parseColor("#27272A"));
+        keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        keyInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        keyInput.setPadding(dp(14), dp(14), dp(14), dp(14));
+        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        inputParams.setMargins(0, 0, 0, dp(16));
+        keyInput.setLayoutParams(inputParams);
+        root.addView(keyInput);
+
+        TextView statusText = new TextView(this);
+        statusText.setTextColor(Color.parseColor("#FCA5A5"));
+        statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        statusText.setPadding(0, 0, 0, dp(12));
+        root.addView(statusText);
+
+        Button activateBtn = new Button(this);
+        activateBtn.setText("✅ Activate License");
+        activateBtn.setTextColor(Color.WHITE);
+        activateBtn.setBackgroundColor(Color.parseColor("#16A34A"));
+        activateBtn.setTypeface(null, Typeface.BOLD);
+        activateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        activateBtn.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams actParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        activateBtn.setLayoutParams(actParams);
+
+        activateBtn.setOnClickListener(v -> {
+            String enteredKey = keyInput.getText().toString().trim();
+            if (enteredKey.isEmpty()) {
+                statusText.setText("Please enter a valid license key.");
+                return;
+            }
+            ActivationResult result = verifyAndParseKey(deviceId, enteredKey);
+            if (!result.valid) {
+                statusText.setText(result.errorMessage);
+                return;
+            }
+
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            prefs.edit()
+                    .putString(KEY_ACTIVATED_KEY, enteredKey)
+                    .putString(KEY_STARTED_AT, result.startedAt)
+                    .putString(KEY_EXPIRES_AT, result.expiresAt)
+                    .putInt(KEY_PERIOD_DAYS, result.periodDays)
+                    .apply();
+
+            writeLicenseConfigJson(enteredKey, result.startedAt, result.expiresAt, result.periodDays);
+            Toast.makeText(this, "Activated for " + result.periodDays + " day(s)!", Toast.LENGTH_LONG).show();
+            launchPosApp();
+        });
+        root.addView(activateBtn);
+
+        setContentView(scrollView);
+    }
+
+    private static class ActivationResult {
+        boolean valid;
+        int periodDays;
+        String startedAt;
+        String expiresAt;
+        String errorMessage;
+    }
+
+    private ActivationResult verifyAndParseKey(String deviceId, String rawKey) {
+        ActivationResult res = new ActivationResult();
+        res.valid = false;
+        res.errorMessage = "Invalid license key for this Device ID.";
+
+        try {
+            String normalized = rawKey.trim().toUpperCase(Locale.US);
+            String[] parts = normalized.split("-");
+            String pepper = BuildConfig.LICENSE_PEPPER;
+
+            int days = -1;
+            String providedSig = "";
+
+            if (parts.length == 2) {
+                days = Integer.parseInt(parts[0].replaceAll("[^0-9]", ""));
+                providedSig = parts[1];
+            } else if (parts.length >= 3) {
+                days = Integer.parseInt(parts[parts.length - 2].replaceAll("[^0-9]", ""));
+                providedSig = parts[parts.length - 1];
+            } else {
+                return res;
+            }
+
+            if (days < 1 || days > 3650 || providedSig.isEmpty()) {
+                return res;
+            }
+
+            String[] candidates = new String[]{
+                    deviceId + ":" + days + ":" + pepper,
+                    deviceId + "|" + days + "|" + pepper,
+                    deviceId + "-" + days + "-" + pepper,
+                    deviceId + days + pepper
+            };
+
+            boolean matched = false;
+            for (String payload : candidates) {
+                String fullHash = sha256Hex(payload).toUpperCase(Locale.US);
+                if (fullHash.startsWith(providedSig) && providedSig.length() >= 8) {
+                    matched = true;
+                    break;
+                }
+            }
+
+            if (!matched) {
+                return res;
+            }
+
+            LocalDate today = LocalDate.now();
+            LocalDate expDate = today.plusDays(days);
+
+            res.valid = true;
+            res.periodDays = days;
+            res.startedAt = today.toString();
+            res.expiresAt = expDate.toString();
+            res.errorMessage = "";
+            return res;
+        } catch (Exception e) {
+            return res;
         }
+    }
 
-        showLoadingSpinner("Starting local POS server, please wait...", false);
+    private String sha256Hex(String input) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        for (byte b : digest) {
+            sb.append(String.format(Locale.US, "%02x", b));
+        }
+        return sb.toString();
+    }
 
-        pythonExecutor.execute(() -> {
-            final String[] startupError = new String[]{null};
+    private void writeLicenseConfigJson(String key, String startedAt, String expiresAt, int periodDays) {
+        try {
+            File licFile = new File(dataDir, "license_config.json");
+            JSONObject obj = new JSONObject();
+            obj.put("device_id", getDeviceId());
+            obj.put("license_key", key);
+            obj.put("started_at", startedAt);
+            obj.put("expires_at", expiresAt);
+            obj.put("period_days", periodDays);
+            obj.put("license_days", periodDays);
+            try (FileWriter writer = new FileWriter(licFile, false)) {
+                writer.write(obj.toString());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void launchPosApp() {
+        startPythonServer();
+
+        webView = new WebView(this);
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        webView.setWebViewClient(new WebViewClient());
+        webView.setWebChromeClient(new WebChromeClient());
+        setContentView(webView);
+
+        webView.postDelayed(() -> webView.loadUrl("http://127.0.0.1:8080/"), 900);
+    }
+
+    private void startPythonServer() {
+        new Thread(() -> {
             try {
-                showLoadingSpinner("Initializing Python engine...", false);
                 if (!Python.isStarted()) {
-                    Python.start(new AndroidPlatform(getApplicationContext()));
+                    Python.start(new AndroidPlatform(this));
                 }
-
-                File dataDir = new File(getFilesDir(), "pos_data");
-                if (!dataDir.exists()) {
-                    dataDir.mkdirs();
-                }
-
                 Python py = Python.getInstance();
                 PyObject osModule = py.getModule("os");
                 PyObject environ = osModule.get("environ");
                 environ.callAttr("__setitem__", "POS_DATA_DIR", dataDir.getAbsolutePath());
-                environ.callAttr("__setitem__", "POS_APP_VERSION", APP_VERSION);
+                environ.callAttr("__setitem__", "POS_APP_VERSION", "v" + BuildConfig.VERSION_NAME);
+                environ.callAttr("__setitem__", "POS_DEVICE_ID", getDeviceId());
+                environ.callAttr("__setitem__", "POS_LICENSE_PEPPER", BuildConfig.LICENSE_PEPPER);
 
-                if (!pythonStarted) {
-                    pythonStarted = true;
-                    pythonExecutor.execute(() -> {
-                        try {
-                            PyObject module = py.getModule("pos_server");
-                            if (module.containsKey("start_server")) {
-                                module.callAttr("start_server");
-                            } else if (module.containsKey("run_server")) {
-                                module.callAttr("run_server");
-                            } else if (module.containsKey("main")) {
-                                module.callAttr("main");
-                            }
-                        } catch (Throwable t) {
-                            startupError[0] = t.getMessage() != null ? t.getMessage() : t.toString();
-                        }
-                    });
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                int periodDays = prefs.getInt(KEY_PERIOD_DAYS, 30);
+                String expiresAt = prefs.getString(KEY_EXPIRES_AT, "");
+                if (periodDays > 0) {
+                    environ.callAttr("__setitem__", "POS_PERIOD_DAYS", String.valueOf(periodDays));
+                }
+                if (expiresAt != null && !expiresAt.isEmpty()) {
+                    environ.callAttr("__setitem__", "POS_EXPIRY_DATE", expiresAt);
                 }
 
-                boolean portListening = false;
-                for (int attempt = 0; attempt < 30; attempt++) {
-                    if (startupError[0] != null) {
-                        break;
-                    }
-                    if (isPortOpen("127.0.0.1", LOCAL_PORT)) {
-                        portListening = true;
-                        break;
-                    }
-                    Thread.sleep(500);
-                }
-
-                if (!portListening) {
-                    pythonReady = false;
-                    pythonStarted = false;
-                    String detail = startupError[0] != null
-                            ? "Python error: " + startupError[0]
-                            : "Local server did not start on port " + LOCAL_PORT + ".";
-                    showLoadingSpinner(detail, true);
-                    return;
-                }
-
-                pythonReady = true;
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed() && webView != null) {
-                        showLoadingSpinner("Opening POS screen...", false);
-                        webView.loadUrl(targetUrl);
-                    }
-                });
-            } catch (PyException pyEx) {
-                pythonStarted = false;
-                final String err = pyEx.getMessage() != null ? pyEx.getMessage() : "Python error";
-                showLoadingSpinner("Python startup error: " + err, true);
-            } catch (Exception ex) {
-                pythonStarted = false;
-                final String err = ex.getMessage() != null ? ex.getMessage() : "Failed to start Python";
-                showLoadingSpinner("Startup error: " + err, true);
+                PyObject serverMod = py.getModule("pos_server");
+                serverMod.callAttr("start_server");
+            } catch (Exception e) {
+                e.printStackTrace();
             }
-        });
+        }).start();
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        pythonExecutor.shutdownNow();
-        mainHandler.removeCallbacksAndMessages(null);
-    }
-
-    public static class LicenseManager {
-        private static final String PREFS_NAME = "pos_license_prefs";
-        private static final String KEY_SAVED_LICENSE = "saved_license_key";
-        private static final String KEY_LAST_SEEN_DATE = "last_seen_date_yyyymmdd";
-
-        public static class ValidationResult {
-            public final boolean valid;
-            public final String message;
-
-            public ValidationResult(boolean valid, String message) {
-                this.valid = valid;
-                this.message = message;
-            }
-        }
-
-        public static String getDeviceId(Context context) {
-            String androidId = Settings.Secure.getString(
-                    context.getContentResolver(),
-                    Settings.Secure.ANDROID_ID
-            );
-            return androidId == null ? "unknown_device" : androidId.trim();
-        }
-
-        public static ValidationResult activateKey(Context context, String rawKey) {
-            if (rawKey == null || rawKey.trim().isEmpty()) {
-                return new ValidationResult(false, "Please enter a license key.");
-            }
-
-            String normalizedKey = rawKey.trim().toUpperCase(Locale.US);
-            String[] parts = normalizedKey.split("-");
-            if (parts.length != 2) {
-                return new ValidationResult(false, "Invalid key format.");
-            }
-
-            String expiryStr = parts[0].trim();
-            String providedSig = parts[1].trim();
-
-            if (!expiryStr.matches("\\d{8}") || providedSig.length() != 12) {
-                return new ValidationResult(false, "Invalid key format or length.");
-            }
-
-            Date expiryDate = parseYyyyMmDd(expiryStr);
-            Date todayDate = getTodayDateOnly();
-            String todayStr = formatYyyyMmDd(todayDate);
-
-            if (expiryDate == null) {
-                return new ValidationResult(false, "Invalid expiration date in key.");
-            }
-
-            String expectedSig = computeShortHmac(getDeviceId(context), expiryStr);
-            if (!MessageDigest.isEqual(
-                    expectedSig.getBytes(StandardCharsets.UTF_8),
-                    providedSig.getBytes(StandardCharsets.UTF_8))) {
-                return new ValidationResult(false, "License key does not match this device.");
-            }
-
-            if (todayDate.after(expiryDate)) {
-                return new ValidationResult(false, "This license key has expired.");
-            }
-
-            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String lastSeenStr = prefs.getString(KEY_LAST_SEEN_DATE, null);
-            if (lastSeenStr != null) {
-                Date lastSeenDate = parseYyyyMmDd(lastSeenStr);
-                if (lastSeenDate != null && todayDate.before(lastSeenDate)) {
-                    return new ValidationResult(false, "System clock change detected. Please check device date.");
-                }
-            }
-
-            String updatedLastSeen = (lastSeenStr == null || todayStr.compareTo(lastSeenStr) > 0)
-                    ? todayStr
-                    : lastSeenStr;
-
-            prefs.edit()
-                    .putString(KEY_SAVED_LICENSE, normalizedKey)
-                    .putString(KEY_LAST_SEEN_DATE, updatedLastSeen)
-                    .apply();
-
-            return new ValidationResult(true, "License activated successfully.");
-        }
-
-        public static boolean isLicenseActive(Context context) {
-            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            Date todayDate = getTodayDateOnly();
-            String todayStr = formatYyyyMmDd(todayDate);
-
-            String lastSeenStr = prefs.getString(KEY_LAST_SEEN_DATE, null);
-            if (lastSeenStr != null) {
-                Date lastSeenDate = parseYyyyMmDd(lastSeenStr);
-                if (lastSeenDate != null && todayDate.before(lastSeenDate)) {
-                    return false;
-                }
-            }
-
-            String savedKey = prefs.getString(KEY_SAVED_LICENSE, null);
-            if (savedKey == null || savedKey.isEmpty()) {
-                return false;
-            }
-
-            String[] parts = savedKey.split("-");
-            if (parts.length != 2) {
-                return false;
-            }
-
-            String expiryStr = parts[0].trim();
-            String savedSig = parts[1].trim();
-            Date expiryDate = parseYyyyMmDd(expiryStr);
-            if (expiryDate == null || todayDate.after(expiryDate)) {
-                return false;
-            }
-
-            String expectedSig = computeShortHmac(getDeviceId(context), expiryStr);
-            boolean sigMatches = MessageDigest.isEqual(
-                    expectedSig.getBytes(StandardCharsets.UTF_8),
-                    savedSig.getBytes(StandardCharsets.UTF_8)
-            );
-            if (!sigMatches) {
-                return false;
-            }
-
-            if (lastSeenStr == null || todayStr.compareTo(lastSeenStr) > 0) {
-                prefs.edit().putString(KEY_LAST_SEEN_DATE, todayStr).apply();
-            }
-
-            return true;
-        }
-
-        public static int getDaysUntilExpiration(Context context) {
-            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String savedKey = prefs.getString(KEY_SAVED_LICENSE, null);
-            if (savedKey == null || savedKey.trim().isEmpty()) {
-                return -1;
-            }
-
-            String[] parts = savedKey.trim().toUpperCase(Locale.US).split("-");
-            if (parts.length != 2) {
-                return -1;
-            }
-
-            Date expiryDate = parseYyyyMmDd(parts[0].trim());
-            Date todayDate = getTodayDateOnly();
-            if (expiryDate == null || todayDate == null) {
-                return -1;
-            }
-
-            long diffMillis = expiryDate.getTime() - todayDate.getTime();
-            return (int) (diffMillis / (1000L * 60L * 60L * 24L));
-        }
-
-        private static String computeShortHmac(String deviceId, String expiryStr) {
-            try {
-                String cleanId = deviceId == null ? "" : deviceId.trim();
-                String pepper = BuildConfig.LICENSE_PEPPER == null ? "" : BuildConfig.LICENSE_PEPPER.trim();
-                String payload = cleanId + ":" + expiryStr + ":" + pepper;
-                MessageDigest digest = MessageDigest.getInstance("SHA-256");
-                byte[] hashBytes = digest.digest(payload.getBytes(StandardCharsets.UTF_8));
-                String hex = bytesToHex(hashBytes).toUpperCase(Locale.US);
-                return hex.substring(0, 12);
-            } catch (Exception e) {
-                return "";
-            }
-        }
-
-        private static Date getTodayDateOnly() {
-            String todayStr = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
-            return parseYyyyMmDd(todayStr);
-        }
-
-        private static String formatYyyyMmDd(Date date) {
-            return new SimpleDateFormat("yyyyMMdd", Locale.US).format(date);
-        }
-
-        private static Date parseYyyyMmDd(String yyyymmdd) {
-            try {
-                SimpleDateFormat sdf = new SimpleDateFormat("yyyyMMdd", Locale.US);
-                sdf.setLenient(false);
-                return sdf.parse(yyyymmdd);
-            } catch (ParseException e) {
-                return null;
-            }
-        }
-
-        private static String bytesToHex(byte[] bytes) {
-            StringBuilder sb = new StringBuilder(bytes.length * 2);
-            for (byte b : bytes) {
-                sb.append(String.format(Locale.US, "%02x", b));
-            }
-            return sb.toString();
+    public void onBackPressed() {
+        if (webView != null && webView.canGoBack()) {
+            webView.goBack();
+        } else {
+            super.onBackPressed();
         }
     }
 }
