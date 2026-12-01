@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Message;
 import android.provider.Settings;
 import android.text.InputType;
 import android.util.TypedValue;
@@ -131,13 +132,14 @@ public class MainActivity extends AppCompatActivity {
             String jsonStart = obj.optString("started_at", "").trim();
             int jsonDays = obj.optInt("period_days", 0);
 
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            String currentExp = prefs.getString(KEY_EXPIRES_AT, "");
+
             if (!jsonKey.isEmpty() && jsonKey.contains("-")) {
                 String[] parts = jsonKey.split("-");
                 if (parts.length == 2 && parts[0].trim().matches("\\d{8}") && parts[1].trim().length() == 12) {
                     String yyyymmdd = parts[0].trim();
                     String isoExp = yyyymmddToIso(yyyymmdd);
-                    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-                    String currentExp = prefs.getString(KEY_EXPIRES_AT, "");
                     if (currentExp.isEmpty() || (isoExp != null && isoExp.compareTo(currentExp) >= 0)) {
                         SharedPreferences.Editor ed = prefs.edit();
                         ed.putString(KEY_ACTIVATED_KEY, jsonKey);
@@ -147,12 +149,14 @@ public class MainActivity extends AppCompatActivity {
                         if (jsonDays > 0) ed.putInt(KEY_PERIOD_DAYS, jsonDays);
                         ed.apply();
                     }
+                    return;
                 }
-            } else if (!jsonExp.isEmpty()) {
-                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-                String currentExp = prefs.getString(KEY_EXPIRES_AT, "");
+            }
+
+            if (!jsonExp.isEmpty()) {
                 if (currentExp.isEmpty() || jsonExp.compareTo(currentExp) >= 0) {
                     SharedPreferences.Editor ed = prefs.edit();
+                    if (!jsonKey.isEmpty()) ed.putString(KEY_ACTIVATED_KEY, jsonKey);
                     if (!jsonStart.isEmpty()) ed.putString(KEY_STARTED_AT, jsonStart);
                     ed.putString(KEY_EXPIRES_AT, jsonExp);
                     if (jsonDays > 0) ed.putInt(KEY_PERIOD_DAYS, jsonDays);
@@ -177,49 +181,75 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        String savedKey = prefs.getString(KEY_ACTIVATED_KEY, "");
-        if (savedKey == null || savedKey.trim().isEmpty()) {
-            return false;
-        }
-
-        String normalizedKey = savedKey.trim().toUpperCase(Locale.US);
-        String[] parts = normalizedKey.split("-");
-        if (parts.length != 2) {
-            return false;
-        }
-
-        String expiryStr = parts[0].trim();
-        String savedSig = parts[1].trim();
-        Date expiryDate = parseYyyyMmDd(expiryStr);
-        if (expiryDate == null || todayDate.after(expiryDate)) {
-            return false;
-        }
-
-        if (!matchesAnyDeviceSignature(expiryStr, savedSig)) {
-            return false;
-        }
-
-        String updatedLastSeen = (lastSeenStr == null || todayStr.compareTo(lastSeenStr) > 0)
-                ? todayStr
-                : lastSeenStr;
-
         LocalDate todayLocal = LocalDate.now();
-        LocalDate expLocal = LocalDate.parse(expiryStr, DateTimeFormatter.ofPattern("yyyyMMdd"));
-        int daysLeft = Math.max(0, (int) ChronoUnit.DAYS.between(todayLocal, expLocal));
-        String startedAt = prefs.getString(KEY_STARTED_AT, todayLocal.toString());
-        int periodDays = prefs.getInt(KEY_PERIOD_DAYS, Math.max(1, daysLeft));
-        String isoExp = expLocal.toString();
+        String savedKey = prefs.getString(KEY_ACTIVATED_KEY, "");
+        if (savedKey != null && savedKey.trim().contains("-")) {
+            String normalizedKey = savedKey.trim().toUpperCase(Locale.US);
+            String[] parts = normalizedKey.split("-");
+            if (parts.length == 2 && parts[0].trim().matches("\\d{8}")) {
+                String expiryStr = parts[0].trim();
+                String savedSig = parts[1].trim();
+                Date expiryDate = parseYyyyMmDd(expiryStr);
+                if (expiryDate == null || todayDate.after(expiryDate)) {
+                    return false;
+                }
+                if (!matchesAnyDeviceSignature(expiryStr, savedSig)) {
+                    return false;
+                }
 
-        prefs.edit()
-                .putString(KEY_ACTIVATED_KEY, normalizedKey)
-                .putString(KEY_EXPIRY_YYYYMMDD, expiryStr)
-                .putString(KEY_EXPIRES_AT, isoExp)
-                .putInt(KEY_PERIOD_DAYS, periodDays)
-                .putString(KEY_LAST_SEEN_DATE, updatedLastSeen)
-                .apply();
+                String updatedLastSeen = (lastSeenStr == null || todayStr.compareTo(lastSeenStr) > 0)
+                        ? todayStr
+                        : lastSeenStr;
+                LocalDate expLocal = LocalDate.parse(expiryStr, DateTimeFormatter.ofPattern("yyyyMMdd"));
+                int daysLeft = Math.max(0, (int) ChronoUnit.DAYS.between(todayLocal, expLocal));
+                String startedAt = prefs.getString(KEY_STARTED_AT, todayLocal.toString());
+                int periodDays = prefs.getInt(KEY_PERIOD_DAYS, Math.max(1, daysLeft));
+                String isoExp = expLocal.toString();
 
-        writeLicenseConfigJson(normalizedKey, startedAt, isoExp, periodDays);
-        return true;
+                prefs.edit()
+                        .putString(KEY_ACTIVATED_KEY, normalizedKey)
+                        .putString(KEY_EXPIRY_YYYYMMDD, expiryStr)
+                        .putString(KEY_EXPIRES_AT, isoExp)
+                        .putInt(KEY_PERIOD_DAYS, periodDays)
+                        .putString(KEY_LAST_SEEN_DATE, updatedLastSeen)
+                        .apply();
+
+                writeLicenseConfigJson(normalizedKey, startedAt, isoExp, periodDays);
+                return true;
+            }
+        }
+
+        String isoExp = prefs.getString(KEY_EXPIRES_AT, "");
+        if (isoExp != null && !isoExp.trim().isEmpty()) {
+            try {
+                LocalDate expLocal = LocalDate.parse(isoExp.trim().substring(0, 10));
+                if (todayLocal.isAfter(expLocal)) {
+                    return false;
+                }
+                String updatedLastSeen = (lastSeenStr == null || todayStr.compareTo(lastSeenStr) > 0)
+                        ? todayStr
+                        : lastSeenStr;
+                int daysLeft = Math.max(0, (int) ChronoUnit.DAYS.between(todayLocal, expLocal));
+                String startedAt = prefs.getString(KEY_STARTED_AT, todayLocal.toString());
+                int periodDays = prefs.getInt(KEY_PERIOD_DAYS, Math.max(1, daysLeft));
+                String yyyymmdd = expLocal.format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+                String keyToKeep = (savedKey != null && !savedKey.trim().isEmpty()) ? savedKey.trim().toUpperCase(Locale.US) : "";
+
+                prefs.edit()
+                        .putString(KEY_EXPIRY_YYYYMMDD, yyyymmdd)
+                        .putString(KEY_EXPIRES_AT, expLocal.toString())
+                        .putInt(KEY_PERIOD_DAYS, periodDays)
+                        .putString(KEY_LAST_SEEN_DATE, updatedLastSeen)
+                        .apply();
+
+                writeLicenseConfigJson(keyToKeep, startedAt, expLocal.toString(), periodDays);
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     private void showLicenseActivationScreen() {
@@ -541,7 +571,7 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean isLocalServerListening() {
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", 8080), 300);
+            socket.connect(new InetSocketAddress("127.0.0.1", 8080), 400);
             return true;
         } catch (Exception e) {
             return false;
@@ -568,6 +598,7 @@ public class MainActivity extends AppCompatActivity {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setSupportMultipleWindows(true);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -600,7 +631,37 @@ public class MainActivity extends AppCompatActivity {
                 super.onReceivedError(view, request, error);
             }
         });
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                if (resultMsg == null) {
+                    return false;
+                }
+                WebView.HitTestResult hit = view.getHitTestResult();
+                String extra = (hit != null) ? hit.getExtra() : null;
+                if (extra != null && handleExternalUrl(extra)) {
+                    return false;
+                }
+                WebView tempView = new WebView(view.getContext());
+                tempView.getSettings().setJavaScriptEnabled(true);
+                tempView.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        String u = (req != null && req.getUrl() != null) ? req.getUrl().toString() : "";
+                        return handleExternalUrl(u);
+                    }
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, String u) {
+                        return handleExternalUrl(u);
+                    }
+                });
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(tempView);
+                resultMsg.sendToTarget();
+                return true;
+            }
+        });
         container.addView(webView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
 
@@ -643,7 +704,7 @@ public class MainActivity extends AppCompatActivity {
                     }, "ChowdownHttpServer").start();
                 }
 
-                for (int i = 0; i < 60; i++) {
+                for (int i = 0; i < 120; i++) {
                     if (isLocalServerListening()) {
                         break;
                     }
