@@ -36,7 +36,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.9 Files
+      - name: Generate Project Structure and Copy v9.12.12 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -52,14 +52,14 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.9
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.12
           # =========================================================
 
-          import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time
+          import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time, re, hashlib
           from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
           from urllib.parse import urlparse
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.9"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.12"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -111,33 +111,170 @@ jobs:
               except Exception:
                   pass
 
+          def _extract_days_from_key_text(raw_key):
+              txt = str(raw_key or "").strip().upper()
+              if not txt:
+                  return None
+              for pat in [
+                  r"(?:DAYS?|PERIOD|DUR|L)[=:\-_](\d{1,4})",
+                  r"\b(\d{1,4})\s*D(?:AYS?)?\b",
+                  r"(?:^|[-_])(\d{1,4})D(?:$|[-_])",
+              ]:
+                  m = re.search(pat, txt)
+                  if m:
+                      try:
+                          val = int(m.group(1))
+                          if 1 <= val <= 3650:
+                              return val
+                      except Exception:
+                          pass
+              return None
+
+          def get_active_device_id():
+              lic = load_json_safe(F_LICENSE, {})
+              if not isinstance(lic, dict):
+                  lic = {}
+              dev = str(
+                  os.environ.get("POS_DEVICE_ID")
+                  or lic.get("device_id")
+                  or ""
+              ).strip().upper()
+              return dev
+
+          def verify_and_apply_renewal_key(raw_key):
+              normalized = str(raw_key or "").strip().upper()
+              if not normalized:
+                  return {"ok": False, "error": "Please enter a renewal activation key."}
+
+              device_id = get_active_device_id()
+              if not device_id:
+                  return {"ok": False, "error": "Device ID unavailable on server. Restart app and try again."}
+
+              pepper = str(os.environ.get("POS_LICENSE_PEPPER") or "chowdown_default_pepper").strip()
+              parts = normalized.split("-")
+              days = -1
+              provided_sig = ""
+
+              try:
+                  if len(parts) == 2:
+                      days = int(re.sub(r"[^0-9]", "", parts[0]))
+                      provided_sig = parts[1].strip()
+                  elif len(parts) >= 3:
+                      days = int(re.sub(r"[^0-9]", "", parts[-2]))
+                      provided_sig = parts[-1].strip()
+                  else:
+                      return {"ok": False, "error": "Invalid license key format."}
+              except Exception:
+                  return {"ok": False, "error": "Invalid license key format."}
+
+              if days < 1 or days > 3650 or len(provided_sig) < 8:
+                  return {"ok": False, "error": "Invalid license key for this Device ID."}
+
+              candidates = [
+                  f"{device_id}:{days}:{pepper}",
+                  f"{device_id}|{days}|{pepper}",
+                  f"{device_id}-{days}-{pepper}",
+                  f"{device_id}{days}{pepper}",
+              ]
+
+              matched = False
+              for payload in candidates:
+                  full_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest().upper()
+                  if full_hash.startswith(provided_sig):
+                      matched = True
+                      break
+
+              if not matched:
+                  return {"ok": False, "error": "Invalid license key for this Device ID."}
+
+              today = datetime.date.today()
+              exp_date = today + datetime.timedelta(days=days)
+              lic = load_json_safe(F_LICENSE, {})
+              if not isinstance(lic, dict):
+                  lic = {}
+
+              lic["device_id"] = device_id
+              lic["license_key"] = normalized
+              lic["started_at"] = today.isoformat()
+              lic["expires_at"] = exp_date.isoformat()
+              lic["period_days"] = days
+              lic["license_days"] = days
+              save(F_LICENSE, lic)
+
+              status = get_license_status()
+              status["ok"] = True
+              return status
+
           def get_license_status():
               today = datetime.date.today()
               lic = load_json_safe(F_LICENSE, {})
               if not isinstance(lic, dict):
                   lic = {}
 
-              exp_raw = str(lic.get("expires_at") or lic.get("expiry_date") or os.environ.get("POS_EXPIRY_DATE") or "").strip()
+              device_id = get_active_device_id()
+
+              exp_raw = str(
+                  lic.get("expires_at")
+                  or lic.get("expiry_date")
+                  or lic.get("expires")
+                  or os.environ.get("POS_EXPIRY_DATE")
+                  or os.environ.get("POS_LICENSE_EXPIRES_AT")
+                  or ""
+              ).strip()
               if exp_raw:
                   try:
                       exp_date = datetime.date.fromisoformat(exp_raw[:10])
                       days_left = (exp_date - today).days
+                      p_days = lic.get("period_days") or lic.get("license_days")
                       return {
+                          "device_id": device_id,
                           "days_left": days_left,
+                          "period_days": int(p_days) if p_days else None,
                           "expires_at": exp_date.isoformat(),
                           "expired": days_left < 0
                       }
                   except Exception:
                       pass
 
-              try:
-                  period_days = int(lic.get("period_days") or os.environ.get("POS_PERIOD_DAYS") or 30)
-              except Exception:
-                  period_days = 30
-              if period_days < 1:
-                  period_days = 30
+              key_str = str(
+                  lic.get("license_key")
+                  or lic.get("key")
+                  or lic.get("license_info")
+                  or os.environ.get("POS_LICENSE_KEY")
+                  or os.environ.get("POS_LICENSE_INFO")
+                  or ""
+              ).strip()
 
-              start_raw = str(lic.get("started_at") or lic.get("first_seen") or "").strip()
+              explicit_days = None
+              for candidate_val in [
+                  lic.get("license_days"),
+                  lic.get("days"),
+                  lic.get("duration_days"),
+                  lic.get("period_days"),
+                  os.environ.get("POS_LICENSE_DAYS"),
+                  os.environ.get("POS_PERIOD_DAYS"),
+              ]:
+                  if candidate_val is not None and str(candidate_val).strip() != "":
+                      try:
+                          parsed_d = int(str(candidate_val).strip())
+                          if 1 <= parsed_d <= 3650:
+                              explicit_days = parsed_d
+                              break
+                      except Exception:
+                          pass
+
+              if explicit_days is None and key_str:
+                  explicit_days = _extract_days_from_key_text(key_str)
+
+              period_days = explicit_days if explicit_days is not None else 30
+
+              start_raw = str(
+                  lic.get("started_at")
+                  or lic.get("activated_at")
+                  or lic.get("first_seen")
+                  or os.environ.get("POS_LICENSE_START")
+                  or ""
+              ).strip()
               start_date = None
               if start_raw:
                   try:
@@ -145,16 +282,29 @@ jobs:
                   except Exception:
                       start_date = None
 
+              changed = False
               if not start_date:
                   start_date = today
                   lic["started_at"] = start_date.isoformat()
+                  changed = True
+
+              if lic.get("period_days") != period_days:
                   lic["period_days"] = period_days
+                  changed = True
+
+              if device_id and lic.get("device_id") != device_id:
+                  lic["device_id"] = device_id
+                  changed = True
+
+              if changed:
                   save(F_LICENSE, lic)
 
               exp_date = start_date + datetime.timedelta(days=period_days)
               days_left = (exp_date - today).days
               return {
+                  "device_id": device_id,
                   "days_left": days_left,
+                  "period_days": period_days,
                   "expires_at": exp_date.isoformat(),
                   "expired": days_left < 0
               }
@@ -405,7 +555,6 @@ jobs:
               })
               prev_cnt = int(entry.get("order_count", 0) or 0)
               entry["order_count"] = prev_cnt + 1
-              # If number already existed anywhere in our database, NEVER send opt-in/opt-out prompt
               if existed_before or prev_cnt >= 1:
                   entry["opt_prompt_sent"] = True
               entry["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -463,7 +612,6 @@ jobs:
               return cnt < 3
 
           def should_include_opt_prompt(entry):
-              # Send ONLY the collection message if the number already exists in DB or was already prompted
               if not isinstance(entry, dict):
                   return False
               st = str(entry.get("status", "PENDING") or "PENDING").upper()
@@ -723,7 +871,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.9</title>
+            <title>Chowdown v9.12.12</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -771,13 +919,19 @@ jobs:
 
               function App() {
                 const [role, setRole] = useState("ORDER");
+                const [setupTab, setSetupTab] = useState("GENERAL");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.9");
+                const [appVersion, setAppVersion] = useState("v9.12.12");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
-                const [daysLeft, setDaysLeft] = useState(30);
+                const [deviceId, setDeviceId] = useState("");
+                const [daysLeft, setDaysLeft] = useState(null);
+                const [periodDays, setPeriodDays] = useState(null);
                 const [expiresAt, setExpiresAt] = useState("");
+                const [renewalKeyInput, setRenewalKeyInput] = useState("");
+                const [renewalFeedback, setRenewalFeedback] = useState({ ok: false, text: "" });
+                const [isRenewing, setIsRenewing] = useState(false);
                 const [menu, setMenu] = useState([]);
                 const [categories, setCategories] = useState(["CHICKEN", "SIDES", "DOGS", "DRINKS"]);
                 const [stock, setStock] = useState({});
@@ -894,7 +1048,9 @@ jobs:
                       }
                       if (licRes.ok) {
                         const licData = await licRes.json();
+                        if (licData && licData.device_id) setDeviceId(String(licData.device_id));
                         if (licData && typeof licData.days_left === 'number') setDaysLeft(licData.days_left);
+                        if (licData && typeof licData.period_days === 'number') setPeriodDays(licData.period_days);
                         if (licData && licData.expires_at) setExpiresAt(String(licData.expires_at));
                       }
                       if (res.ok) {
@@ -951,8 +1107,66 @@ jobs:
                 const displayedHostIp = serverIp || ((window.location.hostname && window.location.hostname !== "127.0.0.1" && window.location.hostname !== "localhost") ? window.location.hostname : "127.0.0.1");
                 const displayedServerUrl = `http://${displayedHostIp}:${serverPort || "8080"}`;
 
-                const expiryLabel = daysLeft < 0 ? 'Expired' : (daysLeft + 'd left');
-                const isLowDays = daysLeft <= 7;
+                const expiryLabel = daysLeft === null ? '...' : (daysLeft < 0 ? 'Expired' : (daysLeft + 'd left'));
+                const isLowDays = typeof daysLeft === 'number' && daysLeft <= 7;
+
+                const handleCopyDeviceId = async () => {
+                  if (!deviceId) return;
+                  try {
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                      await navigator.clipboard.writeText(deviceId);
+                    } else {
+                      const ta = document.createElement('textarea');
+                      ta.value = deviceId;
+                      document.body.appendChild(ta);
+                      ta.select();
+                      document.execCommand('copy');
+                      document.body.removeChild(ta);
+                    }
+                    alert('Device ID copied: ' + deviceId);
+                  } catch (e) {
+                    alert('Device ID: ' + deviceId);
+                  }
+                };
+
+                const handleRenewLicense = async (e) => {
+                  e.preventDefault();
+                  const cleanKey = (renewalKeyInput || "").trim();
+                  if (!cleanKey) {
+                    setRenewalFeedback({ ok: false, text: "Please enter a renewal activation key." });
+                    return;
+                  }
+                  setIsRenewing(true);
+                  setRenewalFeedback({ ok: false, text: "" });
+                  try {
+                    const res = await fetch('/api/license/renew', {
+                      method: 'POST',
+                      cache: 'no-store',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ license_key: cleanKey })
+                    });
+                    const data = await res.json();
+                    if (data && data.ok) {
+                      if (typeof data.days_left === 'number') setDaysLeft(data.days_left);
+                      if (typeof data.period_days === 'number') setPeriodDays(data.period_days);
+                      if (data.expires_at) setExpiresAt(String(data.expires_at));
+                      setRenewalKeyInput("");
+                      setRenewalFeedback({
+                        ok: true,
+                        text: `License renewed! Active for ${data.period_days || data.days_left} day(s) (Expires: ${data.expires_at}).`
+                      });
+                    } else {
+                      setRenewalFeedback({
+                        ok: false,
+                        text: (data && data.error) || "Invalid renewal activation key."
+                      });
+                    }
+                  } catch (err) {
+                    setRenewalFeedback({ ok: false, text: "Network error applying renewal key." });
+                  } finally {
+                    setIsRenewing(false);
+                  }
+                };
 
                 const handleReconnect = () => {
                   const lastOrigin = localStorage.getItem("pos_last_origin") || displayedServerUrl || window.location.origin;
@@ -1023,7 +1237,6 @@ jobs:
                   const optimisticNum = currentCounter;
                   const nowStamp = new Date().toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-                  // Instant optimistic UI update so Send to Kitchen feels immediate
                   setCart({});
                   setCustomerPhone("");
                   setPaymentMethod("CASH");
@@ -1102,7 +1315,6 @@ jobs:
                     const updated = { ...target, status: newStatus };
                     if (updatedItems) updated.items = updatedItems;
 
-                    // Optimistically update kitchen status immediately
                     setOrders(prev => prev.map(o => o.num === orderNum ? updated : o));
 
                     const res = await fetch('/api/orders', {
@@ -1570,90 +1782,191 @@ jobs:
                         )
                       ))
                     ) : role === 'SETUP' && isServerTab ? React.createElement('div', null,
-                      React.createElement('h3', { style: { color: '#facc15' } }, 'Setup & Administrative Controls'),
-                      React.createElement('div', { className: 'card' },
-                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Invoice & Store Name'),
-                        React.createElement('form', { onSubmit: handleSaveStoreConfig },
-                          React.createElement('input', {
-                            type: 'text',
-                            placeholder: 'Enter business name for invoices & SMS',
-                            value: storeNameInput,
-                            onChange: e => setStoreNameInput(e.target.value)
-                          }),
-                          React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Save Store / Invoice Name')
+                      React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 } },
+                        React.createElement('h3', { style: { color: '#facc15', margin: 0 } }, 'Setup & Administrative Controls'),
+                        React.createElement('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                          React.createElement('button', {
+                            type: 'button',
+                            className: 'btn ' + (setupTab === 'GENERAL' ? 'btn-yellow' : 'btn-zinc'),
+                            onClick: () => setSetupTab('GENERAL')
+                          }, '⚙️ GENERAL SETUP'),
+                          React.createElement('button', {
+                            type: 'button',
+                            className: 'btn ' + (setupTab === 'RENEWAL' ? 'btn-yellow' : 'btn-zinc'),
+                            onClick: () => setSetupTab('RENEWAL')
+                          }, '🔑 LICENSE RENEWAL')
                         )
                       ),
-                      React.createElement('div', { className: 'card' },
-                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Custom SMS Settings (WinSMS)'),
-                        isEditingSms && React.createElement('div', { style: { color: '#facc15', fontSize: 12, marginBottom: 8 } }, 'Editing SMS settings — background refresh paused until saved.'),
-                        React.createElement('form', { onSubmit: handleSaveSmsConfig },
-                          React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, cursor: 'pointer', fontWeight: 'bold' } },
+                      setupTab === 'RENEWAL' ? React.createElement('div', null,
+                        React.createElement('div', { className: 'card', style: { border: '2px solid ' + (isLowDays ? '#ef4444' : '#facc15') } },
+                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, '⏳ Days Till Expiry'),
+                          React.createElement('div', {
+                            style: {
+                              fontSize: 38,
+                              fontWeight: '800',
+                              color: isLowDays ? '#fca5a5' : '#4ade80',
+                              marginBottom: 8
+                            }
+                          }, daysLeft === null ? 'Loading...' : (daysLeft < 0 ? ('Expired (' + Math.abs(daysLeft) + 'd ago)') : (daysLeft + (daysLeft === 1 ? ' Day' : ' Days') + ' Left'))),
+                          expiresAt && React.createElement('div', { style: { color: '#d4d4d8', fontSize: 14 } }, 'Expiry Date: ', React.createElement('strong', null, expiresAt)),
+                          periodDays && React.createElement('div', { style: { color: '#a1a1aa', fontSize: 13, marginTop: 4 } }, 'Current License Period: ', periodDays, ' day(s)')
+                        ),
+                        deviceId && React.createElement('div', { className: 'card' },
+                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 8px 0' } }, '📱 Your Device ID'),
+                          React.createElement('div', {
+                            style: {
+                              fontSize: 24,
+                              fontWeight: '800',
+                              fontFamily: 'monospace',
+                              color: '#facc15',
+                              letterSpacing: 1,
+                              marginBottom: 12,
+                              userSelect: 'all',
+                              wordBreak: 'break-all'
+                            }
+                          }, deviceId),
+                          React.createElement('button', {
+                            type: 'button',
+                            className: 'btn btn-yellow',
+                            style: { width: '100%' },
+                            onClick: handleCopyDeviceId
+                          }, '📋 Copy Device ID')
+                        ),
+                        React.createElement('div', { className: 'card', style: { border: '2px solid #2563eb' } },
+                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, '🔑 Enter Renewal Activation Code'),
+                          React.createElement('form', { onSubmit: handleRenewLicense },
                             React.createElement('input', {
-                              type: 'checkbox',
-                              checked: smsEnabled,
+                              type: 'text',
+                              placeholder: 'Paste your new activation key here',
+                              value: renewalKeyInput,
+                              onChange: e => setRenewalKeyInput(e.target.value),
+                              style: { fontFamily: 'monospace', fontWeight: 'bold' }
+                            }),
+                            renewalFeedback.text && React.createElement('div', {
+                              style: {
+                                padding: 10,
+                                borderRadius: 8,
+                                marginBottom: 10,
+                                fontSize: 14,
+                                fontWeight: '700',
+                                background: renewalFeedback.ok ? '#064e3b' : '#7f1d1d',
+                                color: renewalFeedback.ok ? '#6ee7b7' : '#fca5a5',
+                                border: '1px solid ' + (renewalFeedback.ok ? '#10b981' : '#ef4444')
+                              }
+                            }, renewalFeedback.text),
+                            React.createElement('button', {
+                              type: 'submit',
+                              disabled: isRenewing,
+                              className: 'btn btn-blue',
+                              style: { width: '100%', opacity: isRenewing ? 0.6 : 1 }
+                            }, isRenewing ? 'Activating...' : '✅ Activate Renewal Key')
+                          )
+                        ),
+                        React.createElement('div', { className: 'card' },
+                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 12px 0' } }, '📩 Request Renewal Activation Code'),
+                          React.createElement('p', { style: { color: '#e4e4e7', fontSize: 15, margin: '0 0 12px 0' } },
+                            'Send your Device ID via email or WhatsApp to get a renewal activation code:'
+                          ),
+                          React.createElement('div', { style: { background: '#27272a', padding: 12, borderRadius: 10, marginBottom: 10 } },
+                            React.createElement('div', { style: { fontSize: 12, color: '#a1a1aa', marginBottom: 4 } }, 'EMAIL ADDRESS FOR RENEWAL ACTIVATION CODE'),
+                            React.createElement('div', { style: { fontSize: 18, fontWeight: '700', color: '#facc15', userSelect: 'all' } }, 'willowton7@gmail.com')
+                          ),
+                          React.createElement('div', { style: { background: '#27272a', padding: 12, borderRadius: 10, marginBottom: 14 } },
+                            React.createElement('div', { style: { fontSize: 12, color: '#a1a1aa', marginBottom: 4 } }, 'WHATSAPP TELEPHONE NUMBER'),
+                            React.createElement('div', { style: { fontSize: 18, fontWeight: '700', color: '#4ade80', userSelect: 'all' } }, '+27837869000')
+                          ),
+                          React.createElement('a', {
+                            href: 'https://wa.me/27837869000?text=' + encodeURIComponent('Hello, I would like a renewal activation code for ' + storeName + (deviceId ? (' (Device ID: ' + deviceId + ')') : '') + '.'),
+                            target: '_blank',
+                            className: 'btn btn-green',
+                            style: { display: 'block', textAlign: 'center', textDecoration: 'none' }
+                          }, '💬 Message on WhatsApp (+27837869000)')
+                        )
+                      ) : React.createElement('div', null,
+                        React.createElement('div', { className: 'card' },
+                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Invoice & Store Name'),
+                          React.createElement('form', { onSubmit: handleSaveStoreConfig },
+                            React.createElement('input', {
+                              type: 'text',
+                              placeholder: 'Enter business name for invoices & SMS',
+                              value: storeNameInput,
+                              onChange: e => setStoreNameInput(e.target.value)
+                            }),
+                            React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Save Store / Invoice Name')
+                          )
+                        ),
+                        React.createElement('div', { className: 'card' },
+                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Custom SMS Settings (WinSMS)'),
+                          isEditingSms && React.createElement('div', { style: { color: '#facc15', fontSize: 12, marginBottom: 8 } }, 'Editing SMS settings — background refresh paused until saved.'),
+                          React.createElement('form', { onSubmit: handleSaveSmsConfig },
+                            React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, cursor: 'pointer', fontWeight: 'bold' } },
+                              React.createElement('input', {
+                                type: 'checkbox',
+                                checked: smsEnabled,
+                                onChange: e => {
+                                  setEditingSmsFlag(true);
+                                  setSmsEnabled(e.target.checked);
+                                },
+                                style: { width: 20, height: 20, margin: 0 }
+                              }),
+                              'Activate Custom SMS (Customer WinSMS Account)'
+                            ),
+                            React.createElement('input', {
+                              type: 'text',
+                              placeholder: 'Enter customer WinSMS API Key',
+                              value: winsmsKeyInput,
+                              onFocus: () => setEditingSmsFlag(true),
                               onChange: e => {
                                 setEditingSmsFlag(true);
-                                setSmsEnabled(e.target.checked);
+                                setWinsmsKeyInput(e.target.value);
                               },
-                              style: { width: 20, height: 20, margin: 0 }
+                              style: { opacity: 1 }
                             }),
-                            'Activate Custom SMS (Customer WinSMS Account)'
-                          ),
-                          React.createElement('input', {
-                            type: 'text',
-                            placeholder: 'Enter customer WinSMS API Key',
-                            value: winsmsKeyInput,
-                            onFocus: () => setEditingSmsFlag(true),
-                            onChange: e => {
-                              setEditingSmsFlag(true);
-                              setWinsmsKeyInput(e.target.value);
-                            },
-                            style: { opacity: 1 }
-                          }),
-                          React.createElement('button', { className: 'btn btn-blue', type: 'submit', style: { width: '100%' } }, 'Save SMS Settings')
-                        )
-                      ),
-                      React.createElement('div', { className: 'card' },
-                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'End-of-Day Cash Out'),
-                        React.createElement('button', { className: 'btn btn-red', style: { width: '100%', marginBottom: 10 }, onClick: handleCashOutDay }, '💰 Cash Out Day (Archive & Clear Orders)'),
-                        React.createElement('h4', { style: { color: '#facc15', margin: '15px 0 10px 0' } }, 'Order Counter Management'),
-                        React.createElement('p', { style: { color: '#a1a1aa', fontSize: 14 } }, 'Current Next Order #: ' + currentCounter),
-                        React.createElement('button', { className: 'btn btn-blue', onClick: handleResetCounter }, '⚙️ Reset / Change Order Counter')
-                      ),
-                      React.createElement('div', { className: 'card' },
-                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Manage Categories'),
-                        React.createElement('form', { onSubmit: handleAddCategory },
-                          React.createElement('input', { type: 'text', placeholder: 'New Category Name', value: newCategoryName, onChange: e => setNewCategoryName(e.target.value) }),
-                          React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Add Category')
+                            React.createElement('button', { className: 'btn btn-blue', type: 'submit', style: { width: '100%' } }, 'Save SMS Settings')
+                          )
                         ),
-                        React.createElement('div', { style: { marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
-                          categories.map(c => React.createElement('div', { key: c, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#27272a', padding: '6px 10px', borderRadius: 8 } },
-                            React.createElement('span', { style: { fontSize: 13, fontWeight: 'bold' } }, c),
+                        React.createElement('div', { className: 'card' },
+                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'End-of-Day Cash Out'),
+                          React.createElement('button', { className: 'btn btn-red', style: { width: '100%', marginBottom: 10 }, onClick: handleCashOutDay }, '💰 Cash Out Day (Archive & Clear Orders)'),
+                          React.createElement('h4', { style: { color: '#facc15', margin: '15px 0 10px 0' } }, 'Order Counter Management'),
+                          React.createElement('p', { style: { color: '#a1a1aa', fontSize: 14 } }, 'Current Next Order #: ' + currentCounter),
+                          React.createElement('button', { className: 'btn btn-blue', onClick: handleResetCounter }, '⚙️ Reset / Change Order Counter')
+                        ),
+                        React.createElement('div', { className: 'card' },
+                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Manage Categories'),
+                          React.createElement('form', { onSubmit: handleAddCategory },
+                            React.createElement('input', { type: 'text', placeholder: 'New Category Name', value: newCategoryName, onChange: e => setNewCategoryName(e.target.value) }),
+                            React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Add Category')
+                          ),
+                          React.createElement('div', { style: { marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
+                            categories.map(c => React.createElement('div', { key: c, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#27272a', padding: '6px 10px', borderRadius: 8 } },
+                              React.createElement('span', { style: { fontSize: 13, fontWeight: 'bold' } }, c),
+                              React.createElement('div', { style: { display: 'flex', gap: 6 } },
+                                React.createElement('button', { type: 'button', className: 'btn btn-blue', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleEditCategory(c) }, 'Edit'),
+                                React.createElement('button', { type: 'button', className: 'btn btn-red', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleDeleteCategory(c) }, 'Delete')
+                              )
+                            ))
+                          )
+                        ),
+                        React.createElement('div', { className: 'card' },
+                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Add Menu Item'),
+                          React.createElement('form', { onSubmit: handleAddMenuItem },
+                            React.createElement('input', { type: 'text', placeholder: 'Item Name', value: newItemName, onChange: e => setNewItemName(e.target.value) }),
+                            React.createElement('select', { value: newItemCat, onChange: e => setNewItemCat(e.target.value) }, categories.map(c => React.createElement('option', { key: c, value: c }, c))),
+                            React.createElement('input', { type: 'number', placeholder: 'Price (R)', value: newItemPrice, onChange: e => setNewItemPrice(e.target.value) }),
+                            React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Add Item')
+                          )
+                        ),
+                        React.createElement('div', { className: 'card' },
+                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Manage Menu Items'),
+                          menu.map(m => React.createElement('div', { key: m.id, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid #27272a' } },
+                            React.createElement('span', null, m.name, ' (R', m.price, ')'),
                             React.createElement('div', { style: { display: 'flex', gap: 6 } },
-                              React.createElement('button', { type: 'button', className: 'btn btn-blue', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleEditCategory(c) }, 'Edit'),
-                              React.createElement('button', { type: 'button', className: 'btn btn-red', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleDeleteCategory(c) }, 'Delete')
+                              React.createElement('button', { className: 'btn btn-blue', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleEditMenuItem(m) }, 'Edit'),
+                              React.createElement('button', { className: 'btn btn-red', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleDeleteMenuItem(m.id) }, 'Delete')
                             )
                           ))
                         )
-                      ),
-                      React.createElement('div', { className: 'card' },
-                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Add Menu Item'),
-                        React.createElement('form', { onSubmit: handleAddMenuItem },
-                          React.createElement('input', { type: 'text', placeholder: 'Item Name', value: newItemName, onChange: e => setNewItemName(e.target.value) }),
-                          React.createElement('select', { value: newItemCat, onChange: e => setNewItemCat(e.target.value) }, categories.map(c => React.createElement('option', { key: c, value: c }, c))),
-                          React.createElement('input', { type: 'number', placeholder: 'Price (R)', value: newItemPrice, onChange: e => setNewItemPrice(e.target.value) }),
-                          React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Add Item')
-                        )
-                      ),
-                      React.createElement('div', { className: 'card' },
-                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Manage Menu Items'),
-                        menu.map(m => React.createElement('div', { key: m.id, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid #27272a' } },
-                          React.createElement('span', null, m.name, ' (R', m.price, ')'),
-                          React.createElement('div', { style: { display: 'flex', gap: 6 } },
-                            React.createElement('button', { className: 'btn btn-blue', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleEditMenuItem(m) }, 'Edit'),
-                            React.createElement('button', { className: 'btn btn-red', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleDeleteMenuItem(m.id) }, 'Delete')
-                          )
-                        ))
                       )
                     ) : role === 'SALES' && isServerTab ? React.createElement('div', null,
                       React.createElement('h3', { style: { color: '#facc15' } }, 'Live Sales Report'),
@@ -2009,6 +2322,11 @@ jobs:
                           save(F_ORD, orders)
                           self._send_json(200, {"ok": True, "num": order_num, "next_counter": counter, "orders": orders, "stock": stock})
 
+                  elif path == "/api/license/renew":
+                      with lock:
+                          result = verify_and_apply_renewal_key(data.get("license_key", ""))
+                          self._send_json(200 if result.get("ok") else 400, result)
+
                   elif path == "/api/stock":
                       with lock:
                           if isinstance(data, dict):
@@ -2172,8 +2490,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 91209
-                  versionName "9.12.9"
+                  versionCode 91212
+                  versionName "9.12.12"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2258,11 +2576,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.9 AAB
+      - name: Build Signed Release v9.12.12 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.9_AAB
+          name: Chowdown_v9.12.12_AAB
           path: app/build/outputs/bundle/release/*.aab
