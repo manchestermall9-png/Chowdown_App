@@ -501,7 +501,7 @@ public class MainActivity extends AppCompatActivity {
         webView.setWebChromeClient(new WebChromeClient());
         setContentView(webView);
 
-        webView.postDelayed(() -> webView.loadUrl("http://127.0.0.1:8080/"), 900);
+        webView.postDelayed(() -> webView.loadUrl("[http://127.0.0.1:8080/](http://127.0.0.1:8080/)"), 900);
     }
 
     private void startPythonServer() {
@@ -549,4 +549,3 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 }
-```[cite: 8]
