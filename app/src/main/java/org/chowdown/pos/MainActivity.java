@@ -86,6 +86,28 @@ public class MainActivity extends AppCompatActivity {
         return getRawAndroidId().toUpperCase(Locale.US);
     }
 
+    private boolean matchesAnyDeviceSignature(String expiryStr, String candidateSig) {
+        if (expiryStr == null || candidateSig == null || candidateSig.isEmpty()) {
+            return false;
+        }
+        String rawSig = computeShortHmac(getRawAndroidId(), expiryStr);
+        String lowerSig = computeShortHmac(getChowdownDeviceId().toLowerCase(Locale.US), expiryStr);
+        String upperSig = computeShortHmac(getChowdownDeviceId(), expiryStr);
+
+        return constantTimeEquals(rawSig, candidateSig)
+                || constantTimeEquals(lowerSig, candidateSig)
+                || constantTimeEquals(upperSig, candidateSig);
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                a.getBytes(StandardCharsets.UTF_8),
+                b.getBytes(StandardCharsets.UTF_8));
+    }
+
     private void syncFromLicenseConfigJson() {
         try {
             File licFile = new File(dataDir, "license_config.json");
@@ -167,10 +189,7 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
 
-        String expectedSig = computeShortHmac(getRawAndroidId(), expiryStr);
-        if (!MessageDigest.isEqual(
-                expectedSig.getBytes(StandardCharsets.UTF_8),
-                savedSig.getBytes(StandardCharsets.UTF_8))) {
+        if (!matchesAnyDeviceSignature(expiryStr, savedSig)) {
             return false;
         }
 
@@ -384,10 +403,7 @@ public class MainActivity extends AppCompatActivity {
             return res;
         }
 
-        String expectedSig = computeShortHmac(getRawAndroidId(), expiryStr);
-        if (!MessageDigest.isEqual(
-                expectedSig.getBytes(StandardCharsets.UTF_8),
-                providedSig.getBytes(StandardCharsets.UTF_8))) {
+        if (!matchesAnyDeviceSignature(expiryStr, providedSig)) {
             res.errorMessage = "License key does not match this device.";
             return res;
         }
@@ -422,9 +438,9 @@ public class MainActivity extends AppCompatActivity {
         return res;
     }
 
-    private static String computeShortHmac(String rawDeviceId, String expiryStr) {
+    private static String computeShortHmac(String deviceId, String expiryStr) {
         try {
-            String cleanId = rawDeviceId == null ? "" : rawDeviceId.trim();
+            String cleanId = deviceId == null ? "" : deviceId.trim();
             String pepper = BuildConfig.LICENSE_PEPPER == null ? "" : BuildConfig.LICENSE_PEPPER.trim();
             String payload = cleanId + ":" + expiryStr + ":" + pepper;
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -501,7 +517,7 @@ public class MainActivity extends AppCompatActivity {
         webView.setWebChromeClient(new WebChromeClient());
         setContentView(webView);
 
-        webView.postDelayed(() -> webView.loadUrl("[http://127.0.0.1:8080/](http://127.0.0.1:8080/)"), 900);
+        webView.postDelayed(() -> webView.loadUrl("http://127.0.0.1:8080/"), 900);
     }
 
     private void startPythonServer() {
