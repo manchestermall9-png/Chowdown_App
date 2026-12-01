@@ -36,7 +36,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.4 Files
+      - name: Generate Project Structure and Copy v9.12.5 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -52,14 +52,14 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.4
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.5
           # =========================================================
 
-          import json, os, threading, socket, urllib.request, datetime, time
+          import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time
           from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
           from urllib.parse import urlparse
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.4"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.5"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -67,6 +67,8 @@ jobs:
               os.chdir(DIR)
           except Exception:
               pass
+
+          SSL_CTX = ssl._create_unverified_context()
 
           F_ORD = os.path.join(DIR, "orders.json")
           F_STK = os.path.join(DIR, "stock.json")
@@ -422,7 +424,7 @@ jobs:
                   )
                   req.add_header("AUTHORIZATION", api_key)
                   req.add_header("Accept", "application/json")
-                  raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8")
+                  raw = urllib.request.urlopen(req, timeout=8, context=SSL_CTX).read().decode("utf-8")
                   payload = json.loads(raw) if raw else {}
               except Exception:
                   return 0
@@ -498,32 +500,46 @@ jobs:
 
           def send_sms(phone, msg):
               if not phone:
-                  return {"ok": False, "reason": "no_phone"}
+                  return {"ok": False, "error": "No customer phone number on order"}
               sms_cfg = load_sms_config()
               if not sms_cfg.get("sms_enabled") or not sms_cfg.get("winsms_key"):
-                  return {"ok": False, "reason": "sms_disabled"}
+                  return {"ok": False, "error": "Custom SMS is OFF or WinSMS API key is missing in SETUP"}
 
               p = "".join(filter(str.isdigit, str(phone)))
               if p.startswith("0") and len(p) == 10:
                   p = "27" + p[1:]
               api_key = sms_cfg["winsms_key"]
 
-              def go():
+              try:
+                  req = urllib.request.Request(
+                      "https://api.winsms.co.za/api/rest/v1/sms/outgoing/send",
+                      data=json.dumps({"message": str(msg), "recipients": [{"mobileNumber": p}]}).encode("utf-8"),
+                      method="POST"
+                  )
+                  req.add_header("AUTHORIZATION", api_key)
+                  req.add_header("Content-Type", "application/json")
+                  req.add_header("Accept", "application/json")
+                  raw = urllib.request.urlopen(req, timeout=10, context=SSL_CTX).read().decode("utf-8")
+                  resp = json.loads(raw) if raw else {}
+                  if isinstance(resp, dict):
+                      recips = resp.get("recipients")
+                      if isinstance(recips, list) and len(recips) > 0:
+                          first = recips[0]
+                          err_msg = first.get("acceptError") or first.get("errorMessage") or ""
+                          if err_msg:
+                              return {"ok": False, "error": f"WinSMS rejected: {err_msg}"}
+                      if resp.get("success") is False or resp.get("error"):
+                          return {"ok": False, "error": f"WinSMS error: {resp.get('error') or resp.get('message') or 'Failed'}"}
+                  return {"ok": True}
+              except urllib.error.HTTPError as he:
+                  err_body = ""
                   try:
-                      req = urllib.request.Request(
-                          "https://api.winsms.co.za/api/rest/v1/sms/outgoing/send",
-                          data=json.dumps({"message": str(msg), "recipients": [{"mobileNumber": p}]}).encode(),
-                          method="POST"
-                      )
-                      req.add_header("AUTHORIZATION", api_key)
-                      req.add_header("Content-Type", "application/json")
-                      req.add_header("Accept", "application/json")
-                      urllib.request.urlopen(req, timeout=10).read().decode()
+                      err_body = he.read().decode("utf-8")
                   except Exception:
                       pass
-
-              threading.Thread(target=go, daemon=True).start()
-              return {"ok": True}
+                  return {"ok": False, "error": f"WinSMS HTTP {he.code}: {err_body or he.reason}"}
+              except Exception as ex:
+                  return {"ok": False, "error": f"Network/SSL error: {str(ex)}"}
 
           DISPLAY_HTML = """<!DOCTYPE html>
           <html lang="en">
@@ -617,7 +633,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.4</title>
+            <title>Chowdown v9.12.5</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -667,7 +683,7 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.4");
+                const [appVersion, setAppVersion] = useState("v9.12.5");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [menu, setMenu] = useState([]);
@@ -964,7 +980,7 @@ jobs:
                         if (out.sms_sent) {
                           alert(`[SMS SENT] Order #${orderNum} notification sent to ${target.phone}`);
                         } else {
-                          alert(`Order #${orderNum} marked DONE. (Custom SMS is off or no WinSMS API key is saved.)`);
+                          alert(`Order #${orderNum} marked DONE, but SMS was NOT sent: ${out.sms_error || 'Check SMS settings/credits'}`);
                         }
                       }
                     }
@@ -1229,7 +1245,10 @@ jobs:
                     });
                     const jsonRes = await res.json();
                     if (jsonRes.ok) {
-                      alert(`[SUCCESS] SMS sent to ${jsonRes.sent_count} eligible contact(s)!`);
+                      const errNote = Array.isArray(jsonRes.errors) && jsonRes.errors.length > 0
+                        ? `\nErrors: ${jsonRes.errors.join(' | ')}`
+                        : '';
+                      alert(`[DONE] SMS sent to ${jsonRes.sent_count} eligible contact(s).${errNote}`);
                       setSelectedPhones(new Set());
                       setBulkSmsMessage("");
                     } else {
@@ -1746,6 +1765,7 @@ jobs:
                           if "num" in data:
                               target_num = data["num"]
                               sms_sent = False
+                              sms_error = ""
                               for idx, existing in enumerate(orders):
                                   if existing.get("num") == target_num:
                                       updated_order = dict(existing)
@@ -1764,8 +1784,9 @@ jobs:
                                               msg = base_msg
                                           res = send_sms(ck, msg)
                                           sms_sent = bool(res.get("ok"))
+                                          sms_error = str(res.get("error", "") or "")
                                       break
-                              self._send_json(200, {"ok": True, "num": target_num, "sms_sent": sms_sent, "orders": orders})
+                              self._send_json(200, {"ok": True, "num": target_num, "sms_sent": sms_sent, "sms_error": sms_error, "orders": orders})
                               return
 
                           items = data.get("items", [])
@@ -1866,6 +1887,7 @@ jobs:
                           st_name = load_store_config().get("store_name", "CHOWDOWN POS")
                           full_msg = f"{raw_msg}\n{st_name}: Reply STOP to opt out of promos."
                           sent_count = 0
+                          errors = []
                           for num in numbers:
                               ck = clean_phone_number(num)
                               entry = consents.get(ck)
@@ -1873,7 +1895,9 @@ jobs:
                                   res = send_sms(ck, full_msg)
                                   if res.get("ok"):
                                       sent_count += 1
-                          self._send_json(200, {"ok": True, "sent_count": sent_count})
+                                  elif res.get("error"):
+                                      errors.append(f"{ck}: {res['error']}")
+                          self._send_json(200, {"ok": True, "sent_count": sent_count, "errors": errors})
 
                   else:
                       self._send_json(404, {"ok": False, "error": "Not found"})
@@ -1962,8 +1986,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 91204
-                  versionName "9.12.4"
+                  versionCode 91205
+                  versionName "9.12.5"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2048,11 +2072,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.4 AAB
+      - name: Build Signed Release v9.12.5 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.4_AAB
+          name: Chowdown_v9.12.5_AAB
           path: app/build/outputs/bundle/release/*.aab
