@@ -37,7 +37,12 @@ import java.io.FileReader;
 import java.io.FileWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.Date;
 import java.util.Locale;
 
 public class MainActivity extends AppCompatActivity {
@@ -45,8 +50,10 @@ public class MainActivity extends AppCompatActivity {
     private static final String PREFS_NAME = "chowdown_license_prefs";
     private static final String KEY_ACTIVATED_KEY = "activated_license_key";
     private static final String KEY_EXPIRES_AT = "license_expires_at";
+    private static final String KEY_EXPIRY_YYYYMMDD = "license_expiry_yyyymmdd";
     private static final String KEY_PERIOD_DAYS = "license_period_days";
     private static final String KEY_STARTED_AT = "license_started_at";
+    private static final String KEY_LAST_SEEN_DATE = "last_seen_date_yyyymmdd";
 
     private WebView webView;
     private File dataDir;
@@ -67,12 +74,16 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private String getChowdownDeviceId() {
+    private String getRawAndroidId() {
         String androidId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
         if (androidId == null || androidId.trim().isEmpty()) {
-            androidId = "UNKNOWN_DEVICE";
+            return "unknown_device";
         }
-        return androidId.trim().toUpperCase(Locale.US);
+        return androidId.trim();
+    }
+
+    private String getChowdownDeviceId() {
+        return getRawAndroidId().toUpperCase(Locale.US);
     }
 
     private void syncFromLicenseConfigJson() {
@@ -87,17 +98,33 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             JSONObject obj = new JSONObject(sb.toString());
+            String jsonKey = obj.optString("license_key", "").trim().toUpperCase(Locale.US);
             String jsonExp = obj.optString("expires_at", "").trim();
-            String jsonKey = obj.optString("license_key", "").trim();
             String jsonStart = obj.optString("started_at", "").trim();
             int jsonDays = obj.optInt("period_days", 0);
 
-            if (!jsonExp.isEmpty()) {
+            if (!jsonKey.isEmpty() && jsonKey.contains("-")) {
+                String[] parts = jsonKey.split("-");
+                if (parts.length == 2 && parts[0].trim().matches("\\d{8}") && parts[1].trim().length() == 12) {
+                    String yyyymmdd = parts[0].trim();
+                    String isoExp = yyyymmddToIso(yyyymmdd);
+                    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                    String currentExp = prefs.getString(KEY_EXPIRES_AT, "");
+                    if (currentExp.isEmpty() || (isoExp != null && isoExp.compareTo(currentExp) >= 0)) {
+                        SharedPreferences.Editor ed = prefs.edit();
+                        ed.putString(KEY_ACTIVATED_KEY, jsonKey);
+                        ed.putString(KEY_EXPIRY_YYYYMMDD, yyyymmdd);
+                        if (isoExp != null) ed.putString(KEY_EXPIRES_AT, isoExp);
+                        if (!jsonStart.isEmpty()) ed.putString(KEY_STARTED_AT, jsonStart);
+                        if (jsonDays > 0) ed.putInt(KEY_PERIOD_DAYS, jsonDays);
+                        ed.apply();
+                    }
+                }
+            } else if (!jsonExp.isEmpty()) {
                 SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
                 String currentExp = prefs.getString(KEY_EXPIRES_AT, "");
                 if (currentExp.isEmpty() || jsonExp.compareTo(currentExp) >= 0) {
                     SharedPreferences.Editor ed = prefs.edit();
-                    if (!jsonKey.isEmpty()) ed.putString(KEY_ACTIVATED_KEY, jsonKey);
                     if (!jsonStart.isEmpty()) ed.putString(KEY_STARTED_AT, jsonStart);
                     ed.putString(KEY_EXPIRES_AT, jsonExp);
                     if (jsonDays > 0) ed.putInt(KEY_PERIOD_DAYS, jsonDays);
@@ -111,29 +138,67 @@ public class MainActivity extends AppCompatActivity {
     private boolean isLicenseValid() {
         syncFromLicenseConfigJson();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String savedKey = prefs.getString(KEY_ACTIVATED_KEY, "");
-        String expiresAtStr = prefs.getString(KEY_EXPIRES_AT, "");
-        int periodDays = prefs.getInt(KEY_PERIOD_DAYS, 0);
-        String startedAtStr = prefs.getString(KEY_STARTED_AT, "");
+        Date todayDate = getTodayDateOnly();
+        String todayStr = formatYyyyMmDd(todayDate);
 
-        if (savedKey == null || savedKey.trim().isEmpty() || expiresAtStr.isEmpty()) {
-            return false;
-        }
-
-        try {
-            LocalDate expDate = LocalDate.parse(expiresAtStr);
-            if (LocalDate.now().isAfter(expDate)) {
+        String lastSeenStr = prefs.getString(KEY_LAST_SEEN_DATE, null);
+        if (lastSeenStr != null) {
+            Date lastSeenDate = parseYyyyMmDd(lastSeenStr);
+            if (lastSeenDate != null && todayDate.before(lastSeenDate)) {
                 return false;
             }
-            writeLicenseConfigJson(savedKey, startedAtStr, expiresAtStr, periodDays > 0 ? periodDays : 30);
-            return true;
-        } catch (Exception e) {
+        }
+
+        String savedKey = prefs.getString(KEY_ACTIVATED_KEY, "");
+        if (savedKey == null || savedKey.trim().isEmpty()) {
             return false;
         }
+
+        String normalizedKey = savedKey.trim().toUpperCase(Locale.US);
+        String[] parts = normalizedKey.split("-");
+        if (parts.length != 2) {
+            return false;
+        }
+
+        String expiryStr = parts[0].trim();
+        String savedSig = parts[1].trim();
+        Date expiryDate = parseYyyyMmDd(expiryStr);
+        if (expiryDate == null || todayDate.after(expiryDate)) {
+            return false;
+        }
+
+        String expectedSig = computeShortHmac(getRawAndroidId(), expiryStr);
+        if (!MessageDigest.isEqual(
+                expectedSig.getBytes(StandardCharsets.UTF_8),
+                savedSig.getBytes(StandardCharsets.UTF_8))) {
+            return false;
+        }
+
+        String updatedLastSeen = (lastSeenStr == null || todayStr.compareTo(lastSeenStr) > 0)
+                ? todayStr
+                : lastSeenStr;
+
+        LocalDate todayLocal = LocalDate.now();
+        LocalDate expLocal = LocalDate.parse(expiryStr, DateTimeFormatter.ofPattern("yyyyMMdd"));
+        int daysLeft = Math.max(0, (int) ChronoUnit.DAYS.between(todayLocal, expLocal));
+        String startedAt = prefs.getString(KEY_STARTED_AT, todayLocal.toString());
+        int periodDays = prefs.getInt(KEY_PERIOD_DAYS, Math.max(1, daysLeft));
+        String isoExp = expLocal.toString();
+
+        prefs.edit()
+                .putString(KEY_ACTIVATED_KEY, normalizedKey)
+                .putString(KEY_EXPIRY_YYYYMMDD, expiryStr)
+                .putString(KEY_EXPIRES_AT, isoExp)
+                .putInt(KEY_PERIOD_DAYS, periodDays)
+                .putString(KEY_LAST_SEEN_DATE, updatedLastSeen)
+                .apply();
+
+        writeLicenseConfigJson(normalizedKey, startedAt, isoExp, periodDays);
+        return true;
     }
 
     private void showLicenseActivationScreen() {
-        final String deviceId = getChowdownDeviceId();
+        final String displayDeviceId = getChowdownDeviceId();
 
         ScrollView scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
@@ -180,7 +245,7 @@ public class MainActivity extends AppCompatActivity {
         idCard.addView(idLabel);
 
         TextView idValue = new TextView(this);
-        idValue.setText(deviceId);
+        idValue.setText(displayDeviceId);
         idValue.setTextColor(Color.parseColor("#FACC15"));
         idValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
         idValue.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -198,9 +263,9 @@ public class MainActivity extends AppCompatActivity {
         copyBtn.setOnClickListener(v -> {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (clipboard != null) {
-                ClipData clip = ClipData.newPlainText("Chowdown Device ID", deviceId);
+                ClipData clip = ClipData.newPlainText("Chowdown Device ID", displayDeviceId);
                 clipboard.setPrimaryClip(clip);
-                Toast.makeText(this, "Device ID copied: " + deviceId, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Device ID copied: " + displayDeviceId, Toast.LENGTH_SHORT).show();
             }
         });
         idCard.addView(copyBtn);
@@ -217,11 +282,11 @@ public class MainActivity extends AppCompatActivity {
         root.addView(keyLabel);
 
         EditText keyInput = new EditText(this);
-        keyInput.setHint("Paste your license key here");
+        keyInput.setHint("YYYYMMDD-XXXXXXXXXXXX");
         keyInput.setHintTextColor(Color.parseColor("#71717A"));
         keyInput.setTextColor(Color.WHITE);
         keyInput.setBackgroundColor(Color.parseColor("#27272A"));
-        keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         keyInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         keyInput.setPadding(dp(14), dp(14), dp(14), dp(14));
         LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
@@ -249,11 +314,7 @@ public class MainActivity extends AppCompatActivity {
 
         activateBtn.setOnClickListener(v -> {
             String enteredKey = keyInput.getText().toString().trim();
-            if (enteredKey.isEmpty()) {
-                statusText.setText("Please enter a valid license key.");
-                return;
-            }
-            ActivationResult result = verifyAndParseKey(deviceId, enteredKey);
+            ActivationResult result = verifyAndParseKey(enteredKey);
             if (!result.valid) {
                 statusText.setText(result.errorMessage);
                 return;
@@ -261,14 +322,16 @@ public class MainActivity extends AppCompatActivity {
 
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
             prefs.edit()
-                    .putString(KEY_ACTIVATED_KEY, enteredKey)
+                    .putString(KEY_ACTIVATED_KEY, result.normalizedKey)
+                    .putString(KEY_EXPIRY_YYYYMMDD, result.expiryYyyymmdd)
                     .putString(KEY_STARTED_AT, result.startedAt)
                     .putString(KEY_EXPIRES_AT, result.expiresAt)
                     .putInt(KEY_PERIOD_DAYS, result.periodDays)
+                    .putString(KEY_LAST_SEEN_DATE, result.todayYyyymmdd)
                     .apply();
 
-            writeLicenseConfigJson(enteredKey, result.startedAt, result.expiresAt, result.periodDays);
-            Toast.makeText(this, "Activated for " + result.periodDays + " day(s)!", Toast.LENGTH_LONG).show();
+            writeLicenseConfigJson(result.normalizedKey, result.startedAt, result.expiresAt, result.periodDays);
+            Toast.makeText(this, "License activated successfully.", Toast.LENGTH_LONG).show();
             launchPosApp();
         });
         root.addView(activateBtn);
@@ -278,78 +341,132 @@ public class MainActivity extends AppCompatActivity {
 
     private static class ActivationResult {
         boolean valid;
+        String normalizedKey;
+        String expiryYyyymmdd;
+        String todayYyyymmdd;
         int periodDays;
         String startedAt;
         String expiresAt;
         String errorMessage;
     }
 
-    private ActivationResult verifyAndParseKey(String deviceId, String rawKey) {
+    private ActivationResult verifyAndParseKey(String rawKey) {
         ActivationResult res = new ActivationResult();
         res.valid = false;
         res.errorMessage = "Invalid license key for this Device ID.";
 
+        if (rawKey == null || rawKey.trim().isEmpty()) {
+            res.errorMessage = "Please enter a license key.";
+            return res;
+        }
+
+        String normalizedKey = rawKey.trim().toUpperCase(Locale.US);
+        String[] parts = normalizedKey.split("-");
+        if (parts.length != 2) {
+            res.errorMessage = "Invalid key format.";
+            return res;
+        }
+
+        String expiryStr = parts[0].trim();
+        String providedSig = parts[1].trim();
+
+        if (!expiryStr.matches("\\d{8}") || providedSig.length() != 12) {
+            res.errorMessage = "Invalid key format or length.";
+            return res;
+        }
+
+        Date expiryDate = parseYyyyMmDd(expiryStr);
+        Date todayDate = getTodayDateOnly();
+        String todayStr = formatYyyyMmDd(todayDate);
+
+        if (expiryDate == null) {
+            res.errorMessage = "Invalid expiration date in key.";
+            return res;
+        }
+
+        String expectedSig = computeShortHmac(getRawAndroidId(), expiryStr);
+        if (!MessageDigest.isEqual(
+                expectedSig.getBytes(StandardCharsets.UTF_8),
+                providedSig.getBytes(StandardCharsets.UTF_8))) {
+            res.errorMessage = "License key does not match this device.";
+            return res;
+        }
+
+        if (todayDate.after(expiryDate)) {
+            res.errorMessage = "This license key has expired.";
+            return res;
+        }
+
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String lastSeenStr = prefs.getString(KEY_LAST_SEEN_DATE, null);
+        if (lastSeenStr != null) {
+            Date lastSeenDate = parseYyyyMmDd(lastSeenStr);
+            if (lastSeenDate != null && todayDate.before(lastSeenDate)) {
+                res.errorMessage = "System clock change detected. Please check device date.";
+                return res;
+            }
+        }
+
+        LocalDate todayLocal = LocalDate.now();
+        LocalDate expLocal = LocalDate.parse(expiryStr, DateTimeFormatter.ofPattern("yyyyMMdd"));
+        int daysLeft = Math.max(1, (int) ChronoUnit.DAYS.between(todayLocal, expLocal));
+
+        res.valid = true;
+        res.normalizedKey = normalizedKey;
+        res.expiryYyyymmdd = expiryStr;
+        res.todayYyyymmdd = todayStr;
+        res.periodDays = daysLeft;
+        res.startedAt = todayLocal.toString();
+        res.expiresAt = expLocal.toString();
+        res.errorMessage = "";
+        return res;
+    }
+
+    private static String computeShortHmac(String rawDeviceId, String expiryStr) {
         try {
-            String normalized = rawKey.trim().toUpperCase(Locale.US);
-            String[] parts = normalized.split("-");
-            String pepper = BuildConfig.LICENSE_PEPPER;
-
-            int days = -1;
-            String providedSig = "";
-
-            if (parts.length == 2) {
-                days = Integer.parseInt(parts[0].replaceAll("[^0-9]", ""));
-                providedSig = parts[1];
-            } else if (parts.length >= 3) {
-                days = Integer.parseInt(parts[parts.length - 2].replaceAll("[^0-9]", ""));
-                providedSig = parts[parts.length - 1];
-            } else {
-                return res;
-            }
-
-            if (days < 1 || days > 3650 || providedSig.isEmpty()) {
-                return res;
-            }
-
-            String[] candidates = new String[]{
-                    deviceId + ":" + days + ":" + pepper,
-                    deviceId + "|" + days + "|" + pepper,
-                    deviceId + "-" + days + "-" + pepper,
-                    deviceId + days + pepper
-            };
-
-            boolean matched = false;
-            for (String payload : candidates) {
-                String fullHash = sha256Hex(payload).toUpperCase(Locale.US);
-                if (fullHash.startsWith(providedSig) && providedSig.length() >= 8) {
-                    matched = true;
-                    break;
-                }
-            }
-
-            if (!matched) {
-                return res;
-            }
-
-            LocalDate today = LocalDate.now();
-            LocalDate expDate = today.plusDays(days);
-
-            res.valid = true;
-            res.periodDays = days;
-            res.startedAt = today.toString();
-            res.expiresAt = expDate.toString();
-            res.errorMessage = "";
-            return res;
+            String cleanId = rawDeviceId == null ? "" : rawDeviceId.trim();
+            String pepper = BuildConfig.LICENSE_PEPPER == null ? "" : BuildConfig.LICENSE_PEPPER.trim();
+            String payload = cleanId + ":" + expiryStr + ":" + pepper;
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hashBytes = digest.digest(payload.getBytes(StandardCharsets.UTF_8));
+            String hex = bytesToHex(hashBytes).toUpperCase(Locale.US);
+            return hex.substring(0, 12);
         } catch (Exception e) {
-            return res;
+            return "";
         }
     }
 
-    private String sha256Hex(String input) throws Exception {
-        MessageDigest md = MessageDigest.getInstance("SHA-256");
-        byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
-        StringBuilder sb = new StringBuilder();
-        for (byte b : digest) {
+    private static String yyyymmddToIso(String yyyymmdd) {
+        try {
+            LocalDate d = LocalDate.parse(yyyymmdd, DateTimeFormatter.ofPattern("yyyyMMdd"));
+            return d.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Date getTodayDateOnly() {
+        String todayStr = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+        return parseYyyyMmDd(todayStr);
+    }
+
+    private static String formatYyyyMmDd(Date date) {
+        return new SimpleDateFormat("yyyyMMdd", Locale.US).format(date);
+    }
+
+    private static Date parseYyyyMmDd(String yyyymmdd) {
+        try {
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyyMMdd", Locale.US);
+            sdf.setLenient(false);
+            return sdf.parse(yyyymmdd);
+        } catch (ParseException e) {
+            return null;
+        }
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
             sb.append(String.format(Locale.US, "%02x", b));
         }
         return sb.toString();
@@ -432,3 +549,4 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 }
+```[cite: 8]
