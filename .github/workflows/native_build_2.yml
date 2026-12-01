@@ -36,7 +36,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.5 Files
+      - name: Generate Project Structure and Copy v9.12.6 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -52,14 +52,14 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.5
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.6
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time
           from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
           from urllib.parse import urlparse
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.5"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.6"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -633,7 +633,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.5</title>
+            <title>Chowdown v9.12.6</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -683,7 +683,7 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.5");
+                const [appVersion, setAppVersion] = useState("v9.12.6");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [menu, setMenu] = useState([]);
@@ -1178,6 +1178,28 @@ jobs:
                   setSelectedPhones(newSelected);
                 };
 
+                const handleSetPhoneConsent = async (phone, nextConsent) => {
+                  try {
+                    const res = await fetch('/api/phones/consent', {
+                      method: 'POST',
+                      cache: 'no-store',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ phone, consent: nextConsent })
+                    });
+                    if (res.ok) {
+                      setIsOnline(true);
+                      const data = await res.json();
+                      applyPhoneRecords(data.phones);
+                      await refreshPhones();
+                    } else {
+                      alert("Failed to update opt-in status.");
+                    }
+                  } catch (e) {
+                    setIsOnline(false);
+                    alert("⚠️ Network Offline! Could not update opt-in status.");
+                  }
+                };
+
                 const handleDeletePhone = async (phone) => {
                   if (!window.confirm(`Delete ${phone} from saved numbers?`)) return;
                   try {
@@ -1627,6 +1649,12 @@ jobs:
                                   border: '1px solid ' + (isYes ? '#10b981' : (isStop ? '#ef4444' : '#f59e0b'))
                                 }
                               }, badgeText),
+                              !isYes && React.createElement('button', {
+                                type: 'button',
+                                className: 'btn btn-green',
+                                style: { padding: '6px 12px', fontSize: 12 },
+                                onClick: () => handleSetPhoneConsent(rec.phone, 'YES')
+                              }, 'Opt In (YES)'),
                               React.createElement('button', {
                                 type: 'button',
                                 className: 'btn btn-red',
@@ -1986,8 +2014,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 91205
-                  versionName "9.12.5"
+                  versionCode 91206
+                  versionName "9.12.6"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2072,11 +2100,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.5 AAB
+      - name: Build Signed Release v9.12.6 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.5_AAB
+          name: Chowdown_v9.12.6_AAB
           path: app/build/outputs/bundle/release/*.aab
