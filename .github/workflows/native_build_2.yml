@@ -152,43 +152,65 @@ jobs:
 
               pepper = str(os.environ.get("POS_LICENSE_PEPPER") or "chowdown_default_pepper").strip()
               parts = normalized.split("-")
-              days = -1
-              provided_sig = ""
-
-              try:
-                  if len(parts) == 2:
-                      days = int(re.sub(r"[^0-9]", "", parts[0]))
-                      provided_sig = parts[1].strip()
-                  elif len(parts) >= 3:
-                      days = int(re.sub(r"[^0-9]", "", parts[-2]))
-                      provided_sig = parts[-1].strip()
-                  else:
-                      return {"ok": False, "error": "Invalid license key format."}
-              except Exception:
+              if len(parts) != 2:
                   return {"ok": False, "error": "Invalid license key format."}
 
-              if days < 1 or days > 3650 or len(provided_sig) < 8:
-                  return {"ok": False, "error": "Invalid license key for this Device ID."}
-
-              candidates = [
-                  f"{device_id}:{days}:{pepper}",
-                  f"{device_id}|{days}|{pepper}",
-                  f"{device_id}-{days}-{pepper}",
-                  f"{device_id}{days}{pepper}",
-              ]
-
-              matched = False
-              for payload in candidates:
-                  full_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest().upper()
-                  if full_hash.startswith(provided_sig):
-                      matched = True
-                      break
-
-              if not matched:
-                  return {"ok": False, "error": "Invalid license key for this Device ID."}
+              left_part = parts[0].strip()
+              provided_sig = parts[1].strip()
+              if len(provided_sig) != 12:
+                  return {"ok": False, "error": "Invalid license key length."}
 
               today = datetime.date.today()
-              exp_date = today + datetime.timedelta(days=days)
+              exp_date = None
+              days = None
+
+              if re.fullmatch(r"\d{8}", left_part):
+                  try:
+                      exp_date = datetime.datetime.strptime(left_part, "%Y%m%d").date()
+                  except Exception:
+                      return {"ok": False, "error": "Invalid expiration date in license key."}
+
+                  if exp_date < today:
+                      return {"ok": False, "error": "This license key has expired."}
+
+                  days = max(1, (exp_date - today).days)
+                  id_variants = list(dict.fromkeys([
+                      device_id.lower(),
+                      device_id.upper(),
+                  ]))
+
+                  matched = False
+                  for dev_variant in id_variants:
+                      payload = f"{dev_variant}:{left_part}:{pepper}"
+                      full_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest().upper()
+                      if full_hash[:12] == provided_sig:
+                          matched = True
+                          break
+
+                  if not matched:
+                      return {"ok": False, "error": "Invalid license key for this Device ID."}
+              else:
+                  digits = re.sub(r"[^0-9]", "", left_part)
+                  if not digits:
+                      return {"ok": False, "error": "Invalid license key format."}
+                  days = int(digits)
+                  if days < 1 or days > 3650:
+                      return {"ok": False, "error": "Invalid license period."}
+                  exp_date = today + datetime.timedelta(days=days)
+                  candidates = [
+                      f"{device_id.lower()}:{days}:{pepper}",
+                      f"{device_id.upper()}:{days}:{pepper}",
+                      f"{device_id.upper()}|{days}|{pepper}",
+                      f"{device_id.upper()}-{days}-{pepper}",
+                      f"{device_id.upper()}{days}{pepper}",
+                  ]
+                  matched = any(
+                      hashlib.sha256(p.encode("utf-8")).hexdigest().upper().startswith(provided_sig)
+                      for p in candidates
+                  )
+                  if not matched:
+                      return {"ok": False, "error": "Invalid license key for this Device ID."}
+
               lic = load_json_safe(F_LICENSE, {})
               if not isinstance(lic, dict):
                   lic = {}
@@ -873,7 +895,7 @@ jobs:
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Chowdown v9.12.12</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
-            <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+            <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react.production.min.js"></script>
             <style>
               body{margin:0;font-family:sans-serif;background:#09090b;color:#fafafa;padding-bottom:50px}
               .header{background:#18181b;border-bottom:2px solid #27272a;padding:14px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:100;flex-wrap:wrap;gap:8px}
@@ -2542,6 +2564,23 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <queries>
+                  <package android:name="com.whatsapp" />
+                  <package android:name="com.whatsapp.w4b" />
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <data android:scheme="whatsapp" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <data android:scheme="https" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <data android:scheme="rawbt" />
+                  </intent>
+              </queries>
 
               <application
                   android:allowBackup="false"
