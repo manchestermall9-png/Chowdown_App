@@ -67,7 +67,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private String getDeviceId() {
+    private String getChowdownDeviceId() {
         String androidId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
         if (androidId == null || androidId.trim().isEmpty()) {
             androidId = "UNKNOWN_DEVICE";
@@ -133,7 +133,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showLicenseActivationScreen() {
-        final String deviceId = getDeviceId();
+        final String deviceId = getChowdownDeviceId();
 
         ScrollView scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
@@ -359,7 +359,7 @@ public class MainActivity extends AppCompatActivity {
         try {
             File licFile = new File(dataDir, "license_config.json");
             JSONObject obj = new JSONObject();
-            obj.put("device_id", getDeviceId());
+            obj.put("device_id", getChowdownDeviceId());
             obj.put("license_key", key);
             obj.put("started_at", startedAt);
             obj.put("expires_at", expiresAt);
@@ -398,7 +398,7 @@ public class MainActivity extends AppCompatActivity {
                 PyObject environ = osModule.get("environ");
                 environ.callAttr("__setitem__", "POS_DATA_DIR", dataDir.getAbsolutePath());
                 environ.callAttr("__setitem__", "POS_APP_VERSION", "v" + BuildConfig.VERSION_NAME);
-                environ.callAttr("__setitem__", "POS_DEVICE_ID", getDeviceId());
+                environ.callAttr("__setitem__", "POS_DEVICE_ID", getChowdownDeviceId());
                 environ.callAttr("__setitem__", "POS_LICENSE_PEPPER", BuildConfig.LICENSE_PEPPER);
 
                 SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
