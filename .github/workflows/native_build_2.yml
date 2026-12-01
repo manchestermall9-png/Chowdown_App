@@ -5,7 +5,6 @@ on:
     branches:
       - Commercial7
       - commercial8
-      - Commercial8
   workflow_dispatch:
 
 env:
@@ -392,6 +391,7 @@ jobs:
           _server_guard_lock = threading.Lock()
           _server_started = False
           _server_ip = "127.0.0.1"
+          _server_instance = None
 
           def detect_local_ip():
               ip = "127.0.0.1"
@@ -899,7 +899,7 @@ jobs:
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Chowdown v9.12.12</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
-            <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react.production.min.js"></script>
+            <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
               body{margin:0;font-family:sans-serif;background:#09090b;color:#fafafa;padding-bottom:50px}
               .header{background:#18181b;border-bottom:2px solid #27272a;padding:14px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:100;flex-wrap:wrap;gap:8px}
@@ -1218,25 +1218,25 @@ jobs:
                   const headerName = (storeName || "CHOWDOWN POS").toUpperCase();
                   const payLabel = (methodVal || paymentMethod || "CASH").toUpperCase();
 
-                  const ESC = '\\x1b';
-                  const bigBoldOn = ESC + '!' + '\\x38';
-                  const phoneBoldBiggerOn = ESC + '!' + '\\x10';
-                  const boldOn = ESC + 'E' + '\\x01';
-                  const resetSize = ESC + '!' + '\\x00';
+                  const ESC = '\x1b';
+                  const bigBoldOn = ESC + '!' + '\x38';
+                  const phoneBoldBiggerOn = ESC + '!' + '\x10';
+                  const boldOn = ESC + 'E' + '\x01';
+                  const resetSize = ESC + '!' + '\x00';
 
-                  let text = `${bigBoldOn}      ORDER #${orderNum}\\n${resetSize}`;
+                  let text = `${bigBoldOn}      ORDER #${orderNum}\n${resetSize}`;
 
                   if (phoneVal && phoneVal.trim() !== '') {
-                    text += `${phoneBoldBiggerOn}CELL: ${phoneVal.trim()}\\n${resetSize}`;
+                    text += `${phoneBoldBiggerOn}CELL: ${phoneVal.trim()}\n${resetSize}`;
                   }
 
-                  text += `${boldOn}================================\\n       ${headerName}       \\n================================\\n${resetSize}Date: ${dateStr} | Time: ${timeStr} | ${payLabel}\\n--------------------------------\\n`;
+                  text += `${boldOn}================================\n       ${headerName}       \n================================\n${resetSize}Date: ${dateStr} | Time: ${timeStr} | ${payLabel}\n--------------------------------\n`;
 
                   itemsList.forEach(i => {
-                    text += `${resetSize}${i.qty}x ${i.name} @ R${i.price} each = R${i.qty * i.price}\\n`;
+                    text += `${resetSize}${i.qty}x ${i.name} @ R${i.price} each = R${i.qty * i.price}\n`;
                   });
 
-                  text += `${boldOn}--------------------------------\\n${resetSize}${bigBoldOn}TOTAL: R${totalVal} (${payLabel})\\n${resetSize}${boldOn}================================\\n  Thank You For Eating With Us  \\nPlease collect your order at ${headerName}.\\n================================\\n\\n\\n${resetSize}`;
+                  text += `${boldOn}--------------------------------\n${resetSize}${bigBoldOn}TOTAL: R${totalVal} (${payLabel})\n${resetSize}${boldOn}================================\n  Thank You For Eating With Us  \nPlease collect your order at ${headerName}.\n================================\n\n\n${resetSize}`;
 
                   const rawUrl = "rawbt:data:text/plain;base64," + btoa(text);
                   try {
@@ -2433,24 +2433,34 @@ jobs:
                       self._send_json(404, {"ok": False, "error": "Not found"})
 
           def start_server():
-              global _server_started, _server_ip
+              global _server_started, _server_ip, _server_instance
               with _server_guard_lock:
                   if _server_started:
-                      return
-                  _server_started = True
-              _server_ip = detect_local_ip()
+                      return True
+                  try:
+                      _server_ip = detect_local_ip()
+                      server = ReusableThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+                      _server_instance = server
+                      _server_started = True
+                  except Exception as exc:
+                      _server_started = False
+                      print(f"[POS_SERVER] Failed to bind port {PORT}: {exc}")
+                      return False
+
               threading.Thread(target=_winsms_poller_loop, daemon=True).start()
-              server = ReusableThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-              server.serve_forever()
+              threading.Thread(target=server.serve_forever, daemon=True).start()
+              return True
 
           def run_server():
-              start_server()
+              return start_server()
 
           def main():
-              start_server()
+              return start_server()
 
           if __name__ == "__main__":
-              start_server()
+              if start_server():
+                  while True:
+                      time.sleep(3600)
           PYEOF
 
           cat << 'EOF' > gradle.properties
@@ -2544,7 +2554,7 @@ jobs:
                       minifyEnabled false
                   }
                   release {
-                      minifyEnabled true
+                      minifyEnabled false
                       signingConfig signingConfigs.release
                       proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
                   }
