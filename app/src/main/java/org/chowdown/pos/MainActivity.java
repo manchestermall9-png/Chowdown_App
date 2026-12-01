@@ -549,6 +549,21 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void launchPosApp() {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setBackgroundColor(Color.parseColor("#09090B"));
+
+        TextView loadingBanner = new TextView(this);
+        loadingBanner.setText("Starting Chowdown POS server...");
+        loadingBanner.setTextColor(Color.parseColor("#FACC15"));
+        loadingBanner.setBackgroundColor(Color.parseColor("#18181B"));
+        loadingBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        loadingBanner.setTypeface(null, Typeface.BOLD);
+        loadingBanner.setGravity(Gravity.CENTER);
+        loadingBanner.setPadding(dp(12), dp(10), dp(12), dp(10));
+        container.addView(loadingBanner, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         webView = new WebView(this);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -569,6 +584,12 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                runOnUiThread(() -> loadingBanner.setVisibility(ViewGroup.GONE));
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 String failingUrl = (request != null && request.getUrl() != null)
                         ? request.getUrl().toString()
@@ -580,12 +601,14 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         webView.setWebChromeClient(new WebChromeClient());
-        setContentView(webView);
+        container.addView(webView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
 
-        startPythonServer();
+        setContentView(container);
+        startPythonServer(loadingBanner);
     }
 
-    private void startPythonServer() {
+    private void startPythonServer(TextView loadingBanner) {
         new Thread(() -> {
             try {
                 if (!Python.isStarted()) {
@@ -620,7 +643,7 @@ public class MainActivity extends AppCompatActivity {
                     }, "ChowdownHttpServer").start();
                 }
 
-                for (int i = 0; i < 40; i++) {
+                for (int i = 0; i < 60; i++) {
                     if (isLocalServerListening()) {
                         break;
                     }
@@ -629,11 +652,20 @@ public class MainActivity extends AppCompatActivity {
 
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed() && webView != null) {
-                        webView.loadUrl("http://127.0.0.1:8080/");
+                        if (isLocalServerListening()) {
+                            webView.loadUrl("http://127.0.0.1:8080/");
+                        } else {
+                            loadingBanner.setText("Server took too long to start. Force-close and reopen Chowdown.");
+                        }
                     }
                 });
             } catch (Exception e) {
                 e.printStackTrace();
+                runOnUiThread(() -> {
+                    if (loadingBanner != null) {
+                        loadingBanner.setText("Error starting POS server: " + e.getMessage());
+                    }
+                });
             }
         }, "ChowdownPyInit").start();
     }
