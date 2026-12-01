@@ -59,6 +59,10 @@ jobs:
           from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
           from urllib.parse import urlparse
 
+          class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+              allow_reuse_address = True
+              daemon_threads = True
+
           APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.12"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
@@ -2436,7 +2440,7 @@ jobs:
                   _server_started = True
               _server_ip = detect_local_ip()
               threading.Thread(target=_winsms_poller_loop, daemon=True).start()
-              server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+              server = ReusableThreadingHTTPServer(("0.0.0.0", PORT), Handler)
               server.serve_forever()
 
           def run_server():
