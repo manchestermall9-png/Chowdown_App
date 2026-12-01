@@ -36,7 +36,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.6 Files
+      - name: Generate Project Structure and Copy v9.12.8 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -52,14 +52,14 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.6
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.8
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time
           from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
           from urllib.parse import urlparse
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.6"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.8"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -81,6 +81,7 @@ jobs:
           F_SALES = os.path.join(DIR, "daily_sales.json")
           F_SMS = os.path.join(DIR, "sms_config.json")
           F_STORE = os.path.join(DIR, "store_config.json")
+          F_LICENSE = os.path.join(DIR, "license_config.json")
 
           orders = []
           stock = {"chicken": 25, "chips": 15, "fish": 10, "tea": 30}
@@ -109,6 +110,54 @@ jobs:
                       json.dump(d, out)
               except Exception:
                   pass
+
+          def get_license_status():
+              today = datetime.date.today()
+              lic = load_json_safe(F_LICENSE, {})
+              if not isinstance(lic, dict):
+                  lic = {}
+
+              exp_raw = str(lic.get("expires_at") or lic.get("expiry_date") or os.environ.get("POS_EXPIRY_DATE") or "").strip()
+              if exp_raw:
+                  try:
+                      exp_date = datetime.date.fromisoformat(exp_raw[:10])
+                      days_left = (exp_date - today).days
+                      return {
+                          "days_left": days_left,
+                          "expires_at": exp_date.isoformat(),
+                          "expired": days_left < 0
+                      }
+                  except Exception:
+                      pass
+
+              try:
+                  period_days = int(lic.get("period_days") or os.environ.get("POS_PERIOD_DAYS") or 30)
+              except Exception:
+                  period_days = 30
+              if period_days < 1:
+                  period_days = 30
+
+              start_raw = str(lic.get("started_at") or lic.get("first_seen") or "").strip()
+              start_date = None
+              if start_raw:
+                  try:
+                      start_date = datetime.date.fromisoformat(start_raw[:10])
+                  except Exception:
+                      start_date = None
+
+              if not start_date:
+                  start_date = today
+                  lic["started_at"] = start_date.isoformat()
+                  lic["period_days"] = period_days
+                  save(F_LICENSE, lic)
+
+              exp_date = start_date + datetime.timedelta(days=period_days)
+              days_left = (exp_date - today).days
+              return {
+                  "days_left": days_left,
+                  "expires_at": exp_date.isoformat(),
+                  "expired": days_left < 0
+              }
 
           def load_sms_config():
               cfg = {"sms_enabled": False, "winsms_key": ""}
@@ -276,6 +325,7 @@ jobs:
                       cleaned_map[ck] = {
                           "status": status,
                           "order_count": order_cnt,
+                          "opt_prompt_sent": bool(v.get("opt_prompt_sent", order_cnt > 1 or status in ("YES", "STOP"))),
                           "updated_at": str(v.get("updated_at", "") or "")
                       }
                   elif isinstance(v, str):
@@ -286,7 +336,12 @@ jobs:
                           st = "YES"
                       else:
                           st = "PENDING"
-                      cleaned_map[ck] = {"status": st, "order_count": 0, "updated_at": ""}
+                      cleaned_map[ck] = {
+                          "status": st,
+                          "order_count": 1,
+                          "opt_prompt_sent": True,
+                          "updated_at": ""
+                      }
               return cleaned_map
 
           def get_cleaned_phones():
@@ -318,6 +373,7 @@ jobs:
                   consents[ck] = {
                       "status": "PENDING",
                       "order_count": 0,
+                      "opt_prompt_sent": False,
                       "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
                   }
                   save(F_CONSENT, consents)
@@ -332,11 +388,25 @@ jobs:
               if not ck:
                   return
               consents = load_consents_map()
-              entry = consents.get(ck, {"status": "PENDING", "order_count": 0, "updated_at": ""})
-              entry["order_count"] = int(entry.get("order_count", 0) or 0) + 1
+              entry = consents.get(ck, {"status": "PENDING", "order_count": 0, "opt_prompt_sent": False, "updated_at": ""})
+              prev_cnt = int(entry.get("order_count", 0) or 0)
+              entry["order_count"] = prev_cnt + 1
+              # If number already existed in database prior to this order, mark opt_prompt_sent=True so no opt prompt is sent
+              if prev_cnt >= 1:
+                  entry["opt_prompt_sent"] = True
               entry["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
               consents[ck] = entry
               save(F_CONSENT, consents)
+
+          def mark_opt_prompt_sent(phone_str):
+              ck = clean_phone_number(phone_str)
+              if not ck:
+                  return
+              consents = load_consents_map()
+              if ck in consents:
+                  consents[ck]["opt_prompt_sent"] = True
+                  consents[ck]["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+                  save(F_CONSENT, consents)
 
           def record_phone_consent(phone_str, status_val):
               ck = ensure_phone_entry(phone_str)
@@ -347,10 +417,11 @@ jobs:
                   return get_phones_with_consent()
 
               consents = load_consents_map()
-              prev = consents.get(ck, {"order_count": 0})
+              prev = consents.get(ck, {"order_count": 0, "opt_prompt_sent": True})
               consents[ck] = {
                   "status": norm,
                   "order_count": int(prev.get("order_count", 0) or 0),
+                  "opt_prompt_sent": True,
                   "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
               }
               save(F_CONSENT, consents)
@@ -378,11 +449,13 @@ jobs:
               return cnt < 3
 
           def should_include_opt_prompt(entry):
+              # Only send ONE opt-in/opt-out message ever, and ONLY for a brand-new number (not already in database)
               st = str(entry.get("status", "PENDING") or "PENDING").upper()
               cnt = int(entry.get("order_count", 0) or 0)
-              if st in ("YES", "STOP"):
+              already_prompted = bool(entry.get("opt_prompt_sent", False))
+              if st in ("YES", "STOP") or already_prompted:
                   return False
-              return cnt <= 3
+              return cnt == 1
 
           def get_phones_with_consent():
               phones = get_cleaned_phones()
@@ -474,6 +547,7 @@ jobs:
                       consents[ck] = {
                           "status": detected,
                           "order_count": int(prev.get("order_count", 0) or 0),
+                          "opt_prompt_sent": True,
                           "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
                       }
                       current_phones = get_cleaned_phones()
@@ -633,7 +707,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.6</title>
+            <title>Chowdown v9.12.8</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -683,9 +757,11 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.6");
+                const [appVersion, setAppVersion] = useState("v9.12.8");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
+                const [daysLeft, setDaysLeft] = useState(30);
+                const [expiresAt, setExpiresAt] = useState("");
                 const [menu, setMenu] = useState([]);
                 const [categories, setCategories] = useState(["CHICKEN", "SIDES", "DOGS", "DRINKS"]);
                 const [stock, setStock] = useState({});
@@ -787,6 +863,13 @@ jobs:
                         if (infoData && infoData.port) setServerPort(String(infoData.port));
                       }
 
+                      const licRes = await apiGet('/api/license_status');
+                      if (licRes.ok) {
+                        const licData = await licRes.json();
+                        if (licData && typeof licData.days_left === 'number') setDaysLeft(licData.days_left);
+                        if (licData && licData.expires_at) setExpiresAt(String(licData.expires_at));
+                      }
+
                       const res = await apiGet('/api/orders');
                       if (res.ok) {
                         setOrders(await res.json());
@@ -842,6 +925,9 @@ jobs:
 
                 const displayedHostIp = serverIp || ((window.location.hostname && window.location.hostname !== "127.0.0.1" && window.location.hostname !== "localhost") ? window.location.hostname : "127.0.0.1");
                 const displayedServerUrl = `http://${displayedHostIp}:${serverPort || "8080"}`;
+
+                const expiryLabel = daysLeft < 0 ? 'Expired' : (daysLeft + 'd left');
+                const isLowDays = daysLeft <= 7;
 
                 const handleReconnect = () => {
                   const lastOrigin = localStorage.getItem("pos_last_origin") || displayedServerUrl || window.location.origin;
@@ -1316,9 +1402,9 @@ jobs:
 
                 return React.createElement('div', null,
                   React.createElement('div', { className: 'header' },
-                    React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+                    React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
                       React.createElement('h2', { style: { color: '#facc15', margin: 0 } }, storeName.toUpperCase()),
-                      React.createElement('span', { style: { background: '#27272a', padding: '2px 8px', borderRadius: 6, fontSize: 12, color: '#a1a1aa' } }, appVersion),
+                      React.createElement('span', { style: { background: '#27272a', padding: '2px 8px', borderRadius: 6, fontSize: 12, color: '#a1a1aa', fontWeight: '700' } }, appVersion),
                       React.createElement('button', {
                         className: 'btn',
                         onClick: handleReconnect,
@@ -1327,9 +1413,9 @@ jobs:
                           background: isOnline ? '#064e3b' : '#7f1d1d',
                           color: isOnline ? '#6ee7b7' : '#fca5a5',
                           border: '1px solid ' + (isOnline ? '#10b981' : '#ef4444'),
-                          padding: '10px 16px',
+                          padding: '8px 12px',
                           borderRadius: 10,
-                          fontSize: 14,
+                          fontSize: 13,
                           fontWeight: '700',
                           cursor: 'pointer'
                         }
@@ -1339,12 +1425,25 @@ jobs:
                           background: '#27272a',
                           color: '#facc15',
                           border: '1px solid #3f3f46',
-                          padding: '8px 12px',
+                          padding: '8px 10px',
                           borderRadius: 10,
-                          fontSize: 13,
+                          fontSize: 12,
                           fontWeight: '700'
                         }
-                      }, 'IP: ' + displayedHostIp + ':' + (serverPort || '8080'))
+                      }, 'IP: ' + displayedHostIp + ':' + (serverPort || '8080')),
+                      React.createElement('span', {
+                        title: expiresAt ? ('Expires: ' + expiresAt) : 'Days left until expiry',
+                        style: {
+                          background: isLowDays ? '#7f1d1d' : '#1e293b',
+                          color: isLowDays ? '#fca5a5' : '#e2e8f0',
+                          border: '1px solid ' + (isLowDays ? '#ef4444' : '#475569'),
+                          padding: '8px 10px',
+                          borderRadius: 10,
+                          fontSize: 12,
+                          fontWeight: '700',
+                          whiteSpace: 'nowrap'
+                        }
+                      }, '⏳ ' + expiryLabel)
                     ),
                     React.createElement('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
                       React.createElement('button', { className: 'btn ' + (role === 'ORDER' ? 'btn-yellow' : 'btn-zinc'), onClick: () => setRole('ORDER') }, 'ORDER'),
@@ -1749,6 +1848,9 @@ jobs:
                       self._send_json(200, {"version": APP_VERSION})
                   elif path == "/api/server_info":
                       self._send_json(200, {"ip": _server_ip, "port": PORT})
+                  elif path == "/api/license_status":
+                      with lock:
+                          self._send_json(200, get_license_status())
                   elif path == "/api/orders":
                       with lock:
                           self._send_json(200, orders)
@@ -1803,16 +1905,19 @@ jobs:
                                       if data.get("trigger_sms") and updated_order.get("phone"):
                                           ck = clean_phone_number(updated_order.get("phone"))
                                           consents = load_consents_map()
-                                          entry = consents.get(ck, {"status": "PENDING", "order_count": 1})
+                                          entry = consents.get(ck, {"status": "PENDING", "order_count": 1, "opt_prompt_sent": False})
                                           st_name = load_store_config().get("store_name", "CHOWDOWN POS")
                                           base_msg = f"{st_name}: Your order #{target_num} is ready for collection."
-                                          if should_include_opt_prompt(entry):
+                                          include_prompt = should_include_opt_prompt(entry)
+                                          if include_prompt:
                                               msg = f"{base_msg} Future Promos/Specials. Yes to opt in, Stop to opt out."
                                           else:
                                               msg = base_msg
                                           res = send_sms(ck, msg)
                                           sms_sent = bool(res.get("ok"))
                                           sms_error = str(res.get("error", "") or "")
+                                          if sms_sent and include_prompt:
+                                              mark_opt_prompt_sent(ck)
                                       break
                               self._send_json(200, {"ok": True, "num": target_num, "sms_sent": sms_sent, "sms_error": sms_error, "orders": orders})
                               return
@@ -2014,8 +2119,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 91206
-                  versionName "9.12.6"
+                  versionCode 91208
+                  versionName "9.12.8"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2100,11 +2205,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.6 AAB
+      - name: Build Signed Release v9.12.8 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.6_AAB
+          name: Chowdown_v9.12.8_AAB
           path: app/build/outputs/bundle/release/*.aab
