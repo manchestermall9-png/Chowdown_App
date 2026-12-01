@@ -36,7 +36,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.8 Files
+      - name: Generate Project Structure and Copy v9.12.9 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -52,14 +52,14 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.8
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.9
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time
           from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
           from urllib.parse import urlparse
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.8"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.9"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -357,6 +357,12 @@ jobs:
                   phones_set.add(ck)
               return sorted(list(phones_set))
 
+          def phone_exists_in_db(phone_str):
+              ck = clean_phone_number(phone_str)
+              if not ck:
+                  return False
+              return ck in set(get_cleaned_phones())
+
           def write_phones_file(phone_list):
               unique_sorted = sorted(list(set([clean_phone_number(p) for p in phone_list if clean_phone_number(p)])))
               with open(F_PHN, "w", encoding="utf-8") as out:
@@ -368,12 +374,13 @@ jobs:
               ck = clean_phone_number(phone_str)
               if not ck:
                   return ""
+              already_in_txt = ck in set(get_cleaned_phones())
               consents = load_consents_map()
               if ck not in consents:
                   consents[ck] = {
                       "status": "PENDING",
-                      "order_count": 0,
-                      "opt_prompt_sent": False,
+                      "order_count": 1 if already_in_txt else 0,
+                      "opt_prompt_sent": bool(already_in_txt),
                       "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
                   }
                   save(F_CONSENT, consents)
@@ -384,15 +391,22 @@ jobs:
               return ck
 
           def record_phone_order(phone_str):
-              ck = ensure_phone_entry(phone_str)
+              ck = clean_phone_number(phone_str)
               if not ck:
                   return
+              existed_before = phone_exists_in_db(ck)
+              ensure_phone_entry(ck)
               consents = load_consents_map()
-              entry = consents.get(ck, {"status": "PENDING", "order_count": 0, "opt_prompt_sent": False, "updated_at": ""})
+              entry = consents.get(ck, {
+                  "status": "PENDING",
+                  "order_count": 0,
+                  "opt_prompt_sent": existed_before,
+                  "updated_at": ""
+              })
               prev_cnt = int(entry.get("order_count", 0) or 0)
               entry["order_count"] = prev_cnt + 1
-              # If number already existed in database prior to this order, mark opt_prompt_sent=True so no opt prompt is sent
-              if prev_cnt >= 1:
+              # If number already existed anywhere in our database, NEVER send opt-in/opt-out prompt
+              if existed_before or prev_cnt >= 1:
                   entry["opt_prompt_sent"] = True
               entry["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
               consents[ck] = entry
@@ -449,10 +463,12 @@ jobs:
               return cnt < 3
 
           def should_include_opt_prompt(entry):
-              # Only send ONE opt-in/opt-out message ever, and ONLY for a brand-new number (not already in database)
+              # Send ONLY the collection message if the number already exists in DB or was already prompted
+              if not isinstance(entry, dict):
+                  return False
               st = str(entry.get("status", "PENDING") or "PENDING").upper()
               cnt = int(entry.get("order_count", 0) or 0)
-              already_prompted = bool(entry.get("opt_prompt_sent", False))
+              already_prompted = bool(entry.get("opt_prompt_sent", True))
               if st in ("YES", "STOP") or already_prompted:
                   return False
               return cnt == 1
@@ -707,7 +723,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.8</title>
+            <title>Chowdown v9.12.9</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -757,7 +773,7 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.8");
+                const [appVersion, setAppVersion] = useState("v9.12.9");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [daysLeft, setDaysLeft] = useState(30);
@@ -781,6 +797,8 @@ jobs:
                 const [winsmsKeyInput, setWinsmsKeyInput] = useState("");
                 const [isEditingSms, setIsEditingSms] = useState(false);
                 const isEditingSmsRef = useRef(false);
+                const isPollingRef = useRef(false);
+                const isSubmittingRef = useRef(false);
 
                 const setEditingSmsFlag = (val) => {
                   isEditingSmsRef.current = !!val;
@@ -849,40 +867,45 @@ jobs:
                   localStorage.setItem("pos_last_origin", window.location.origin);
 
                   const fetchData = async () => {
+                    if (isPollingRef.current || isSubmittingRef.current) return;
+                    isPollingRef.current = true;
                     try {
-                      const vRes = await apiGet('/api/version');
+                      const [vRes, infoRes, licRes, res, sRes, mRes, cRes, cntRes] = await Promise.all([
+                        apiGet('/api/version'),
+                        apiGet('/api/server_info'),
+                        apiGet('/api/license_status'),
+                        apiGet('/api/orders'),
+                        apiGet('/api/stock'),
+                        apiGet('/api/menu'),
+                        apiGet('/api/categories'),
+                        apiGet('/api/counter')
+                      ]);
+
+                      if (isSubmittingRef.current) return;
+
                       if (vRes.ok) {
                         const vData = await vRes.json();
                         if (vData && vData.version) setAppVersion(vData.version);
                       }
-
-                      const infoRes = await apiGet('/api/server_info');
                       if (infoRes.ok) {
                         const infoData = await infoRes.json();
                         if (infoData && infoData.ip) setServerIp(infoData.ip);
                         if (infoData && infoData.port) setServerPort(String(infoData.port));
                       }
-
-                      const licRes = await apiGet('/api/license_status');
                       if (licRes.ok) {
                         const licData = await licRes.json();
                         if (licData && typeof licData.days_left === 'number') setDaysLeft(licData.days_left);
                         if (licData && licData.expires_at) setExpiresAt(String(licData.expires_at));
                       }
-
-                      const res = await apiGet('/api/orders');
                       if (res.ok) {
                         setOrders(await res.json());
                         setIsOnline(true);
                       } else {
                         setIsOnline(false);
                       }
-
-                      const sRes = await apiGet('/api/stock'); if (sRes.ok) setStock(await sRes.json());
-                      const mRes = await apiGet('/api/menu'); if (mRes.ok) setMenu(await mRes.json());
-                      const cRes = await apiGet('/api/categories'); if (cRes.ok) setCategories(await cRes.json());
-
-                      const cntRes = await apiGet('/api/counter');
+                      if (sRes.ok) setStock(await sRes.json());
+                      if (mRes.ok) setMenu(await mRes.json());
+                      if (cRes.ok) setCategories(await cRes.json());
                       if (cntRes.ok) {
                         const cntData = await cntRes.json();
                         setCurrentCounter(cntData.counter);
@@ -890,16 +913,16 @@ jobs:
 
                       await refreshPhones();
 
-                      const salesHistRes = await apiGet('/api/daily_sales');
+                      const [salesHistRes, stRes, smsRes] = await Promise.all([
+                        apiGet('/api/daily_sales'),
+                        apiGet('/api/store_config'),
+                        apiGet('/api/sms_config')
+                      ]);
                       if (salesHistRes.ok) setDailySalesHistory(await salesHistRes.json());
-
-                      const stRes = await apiGet('/api/store_config');
                       if (stRes.ok) {
                         const stData = await stRes.json();
                         if (stData.store_name) setStoreName(stData.store_name);
                       }
-
-                      const smsRes = await apiGet('/api/sms_config');
                       if (smsRes.ok && !isEditingSmsRef.current) {
                         const smsData = await smsRes.json();
                         setSmsEnabled(!!smsData.sms_enabled);
@@ -907,6 +930,8 @@ jobs:
                       }
                     } catch(e) {
                       setIsOnline(false);
+                    } finally {
+                      isPollingRef.current = false;
                     }
                   };
 
@@ -987,30 +1012,59 @@ jobs:
                 };
 
                 const sendOrderToKitchen = async () => {
-                  if (cartItems.length === 0 || isSubmittingOrder) return;
+                  if (cartItems.length === 0 || isSubmittingRef.current) return;
+                  isSubmittingRef.current = true;
                   setIsSubmittingOrder(true);
-                  setKitchenStatusMsg("");
+
+                  const itemsSnapshot = cartItems.map(it => ({ ...it }));
+                  const totalSnapshot = totalAmount;
+                  const paySnapshot = paymentMethod;
+                  const phoneSnapshot = customerPhone.trim();
+                  const optimisticNum = currentCounter;
                   const nowStamp = new Date().toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+                  // Instant optimistic UI update so Send to Kitchen feels immediate
+                  setCart({});
+                  setCustomerPhone("");
+                  setPaymentMethod("CASH");
+                  setCurrentCounter(optimisticNum + 1);
+                  setKitchenStatusMsg(`Order sent to kitchen (Order #${optimisticNum} — ${paySnapshot}).`);
+                  setStock(prev => {
+                    const next = { ...prev };
+                    itemsSnapshot.forEach(it => {
+                      if (it.id in next) next[it.id] = Math.max(0, (next[it.id] || 0) - it.qty);
+                    });
+                    return next;
+                  });
+                  setOrders(prev => [
+                    ...prev,
+                    {
+                      num: optimisticNum,
+                      items: itemsSnapshot,
+                      total: totalSnapshot,
+                      payment_method: paySnapshot,
+                      payment_time: nowStamp,
+                      phone: phoneSnapshot,
+                      status: "new"
+                    }
+                  ]);
+
                   try {
                     const res = await fetch('/api/orders', {
                       method: 'POST',
                       cache: 'no-store',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
-                        items: cartItems,
-                        total: totalAmount,
-                        payment_method: paymentMethod,
+                        items: itemsSnapshot,
+                        total: totalSnapshot,
+                        payment_method: paySnapshot,
                         payment_time: nowStamp,
-                        phone: customerPhone.trim()
+                        phone: phoneSnapshot
                       })
                     });
                     const jsonRes = await res.json();
                     if (jsonRes.ok) {
-                      const sentMsg = `Order sent to kitchen (Order #${jsonRes.num} — ${paymentMethod}).`;
-                      setCart({});
-                      setCustomerPhone("");
-                      setPaymentMethod("CASH");
-                      setKitchenStatusMsg(sentMsg);
+                      setKitchenStatusMsg(`Order sent to kitchen (Order #${jsonRes.num} — ${paySnapshot}).`);
                       if (typeof jsonRes.next_counter === 'number') {
                         setCurrentCounter(jsonRes.next_counter);
                       } else {
@@ -1018,12 +1072,10 @@ jobs:
                       }
                       if (Array.isArray(jsonRes.orders)) {
                         setOrders(jsonRes.orders);
-                      } else {
-                        const oRes = await apiGet('/api/orders');
-                        if (oRes.ok) setOrders(await oRes.json());
                       }
-                      const sRes = await apiGet('/api/stock');
-                      if (sRes.ok) setStock(await sRes.json());
+                      if (jsonRes.stock && typeof jsonRes.stock === 'object') {
+                        setStock(jsonRes.stock);
+                      }
                       setIsOnline(true);
                     } else {
                       alert(jsonRes.error || 'Server error processing order');
@@ -1032,6 +1084,7 @@ jobs:
                     setIsOnline(false);
                     alert('⚠️ Network Offline! Order failed to sync with server. Please check Wi-Fi connection.');
                   } finally {
+                    isSubmittingRef.current = false;
                     setIsSubmittingOrder(false);
                   }
                 };
@@ -1048,6 +1101,9 @@ jobs:
                     const isMarkingDone = (newStatus === 'done' && target.status !== 'done' && target.status !== 'complete');
                     const updated = { ...target, status: newStatus };
                     if (updatedItems) updated.items = updatedItems;
+
+                    // Optimistically update kitchen status immediately
+                    setOrders(prev => prev.map(o => o.num === orderNum ? updated : o));
 
                     const res = await fetch('/api/orders', {
                       method: 'POST',
@@ -1070,9 +1126,6 @@ jobs:
                         }
                       }
                     }
-
-                    const fetchRes = await apiGet('/api/orders');
-                    if (fetchRes.ok) setOrders(await fetchRes.json());
                   } catch(err) {
                     setIsOnline(false);
                   }
@@ -1905,7 +1958,7 @@ jobs:
                                       if data.get("trigger_sms") and updated_order.get("phone"):
                                           ck = clean_phone_number(updated_order.get("phone"))
                                           consents = load_consents_map()
-                                          entry = consents.get(ck, {"status": "PENDING", "order_count": 1, "opt_prompt_sent": False})
+                                          entry = consents.get(ck)
                                           st_name = load_store_config().get("store_name", "CHOWDOWN POS")
                                           base_msg = f"{st_name}: Your order #{target_num} is ready for collection."
                                           include_prompt = should_include_opt_prompt(entry)
@@ -1954,7 +2007,7 @@ jobs:
                           }
                           orders.append(new_order)
                           save(F_ORD, orders)
-                          self._send_json(200, {"ok": True, "num": order_num, "next_counter": counter, "orders": orders})
+                          self._send_json(200, {"ok": True, "num": order_num, "next_counter": counter, "orders": orders, "stock": stock})
 
                   elif path == "/api/stock":
                       with lock:
@@ -2119,8 +2172,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 91208
-                  versionName "9.12.8"
+                  versionCode 91209
+                  versionName "9.12.9"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2205,11 +2258,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.8 AAB
+      - name: Build Signed Release v9.12.9 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.8_AAB
+          name: Chowdown_v9.12.9_AAB
           path: app/build/outputs/bundle/release/*.aab
