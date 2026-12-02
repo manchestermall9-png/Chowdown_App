@@ -64,6 +64,7 @@ public class MainActivity extends AppCompatActivity {
 
     private WebView webView;
     private File dataDir;
+    private volatile boolean pageLoaded = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -579,22 +580,25 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void launchPosApp() {
+        pageLoaded = false;
+
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setBackgroundColor(Color.parseColor("#09090B"));
 
         TextView loadingBanner = new TextView(this);
-        loadingBanner.setText("Starting Chowdown POS server...");
+        loadingBanner.setText("Starting Chowdown POS...");
         loadingBanner.setTextColor(Color.parseColor("#FACC15"));
         loadingBanner.setBackgroundColor(Color.parseColor("#18181B"));
-        loadingBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        loadingBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         loadingBanner.setTypeface(null, Typeface.BOLD);
         loadingBanner.setGravity(Gravity.CENTER);
-        loadingBanner.setPadding(dp(12), dp(10), dp(12), dp(10));
+        loadingBanner.setPadding(dp(12), dp(12), dp(12), dp(12));
         container.addView(loadingBanner, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         webView = new WebView(this);
+        webView.setBackgroundColor(Color.parseColor("#09090B"));
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -617,7 +621,10 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                runOnUiThread(() -> loadingBanner.setVisibility(ViewGroup.GONE));
+                if (url != null && url.startsWith("http://127.0.0.1:8080")) {
+                    pageLoaded = true;
+                    runOnUiThread(() -> loadingBanner.setVisibility(ViewGroup.GONE));
+                }
             }
 
             @Override
@@ -626,6 +633,14 @@ public class MainActivity extends AppCompatActivity {
                         ? request.getUrl().toString()
                         : "";
                 if (handleExternalUrl(failingUrl)) {
+                    return;
+                }
+                if (!pageLoaded && failingUrl.startsWith("http://127.0.0.1:8080")) {
+                    view.postDelayed(() -> {
+                        if (!pageLoaded && !isFinishing() && !isDestroyed()) {
+                            view.loadUrl("http://127.0.0.1:8080/");
+                        }
+                    }, 500);
                     return;
                 }
                 super.onReceivedError(view, request, error);
@@ -669,6 +684,17 @@ public class MainActivity extends AppCompatActivity {
         startPythonServer(loadingBanner);
     }
 
+    private void invokePythonStartServer(Python py) {
+        new Thread(() -> {
+            try {
+                PyObject serverMod = py.getModule("pos_server");
+                serverMod.callAttr("start_server");
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }, "ChowdownHttpServer").start();
+    }
+
     private void startPythonServer(TextView loadingBanner) {
         new Thread(() -> {
             try {
@@ -694,32 +720,25 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 if (!isLocalServerListening()) {
-                    new Thread(() -> {
-                        try {
-                            PyObject serverMod = py.getModule("pos_server");
-                            serverMod.callAttr("start_server");
-                        } catch (Exception e) {
-                            e.printStackTrace();
-                        }
-                    }, "ChowdownHttpServer").start();
+                    invokePythonStartServer(py);
                 }
 
-                for (int i = 0; i < 120; i++) {
+                int attempts = 0;
+                while (!isFinishing() && !isDestroyed()) {
                     if (isLocalServerListening()) {
-                        break;
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed() && webView != null) {
+                                webView.loadUrl("http://127.0.0.1:8080/");
+                            }
+                        });
+                        return;
+                    }
+                    attempts++;
+                    if (attempts % 20 == 0) {
+                        invokePythonStartServer(py);
                     }
                     Thread.sleep(250);
                 }
-
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed() && webView != null) {
-                        if (isLocalServerListening()) {
-                            webView.loadUrl("http://127.0.0.1:8080/");
-                        } else {
-                            loadingBanner.setText("Server took too long to start. Force-close and reopen Chowdown.");
-                        }
-                    }
-                });
             } catch (Exception e) {
                 e.printStackTrace();
                 runOnUiThread(() -> {
