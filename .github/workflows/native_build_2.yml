@@ -35,7 +35,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.13 Files
+      - name: Generate Project Structure and Copy v9.12.13.01 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -51,7 +51,7 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.13
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.13.01
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time, re, hashlib
@@ -62,7 +62,7 @@ jobs:
               allow_reuse_address = True
               daemon_threads = True
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.13"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.13.01"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -897,7 +897,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.13</title>
+            <title>Chowdown v9.12.13.01</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -947,7 +947,7 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.13");
+                const [appVersion, setAppVersion] = useState("v9.12.13.01");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [daysLeft, setDaysLeft] = useState(null);
@@ -1172,17 +1172,9 @@ jobs:
 
                   text += `${boldOn}--------------------------------\n${resetSize}${bigBoldOn}TOTAL: R${totalVal} (${payLabel})\n${resetSize}${boldOn}================================\n  Thank You For Eating With Us  \nPlease collect your order at ${headerName}.\n================================\n\n\n${resetSize}`;
 
-                  const rawUrl = "rawbt:data:text/plain;base64," + btoa(text);
-                  try {
-                    const a = document.createElement('a');
-                    a.href = rawUrl;
-                    a.style.display = 'none';
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
-                  } catch (err) {
-                    window.location.href = rawUrl;
-                  }
+                  const safeBase64 = btoa(unescape(encodeURIComponent(text)));
+                  const rawUrl = "rawbt:data:text/plain;base64," + safeBase64;
+                  window.location.href = rawUrl;
                 };
 
                 const sendOrderToKitchen = async () => {
@@ -2359,8 +2351,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 91213
-                  versionName "9.12.13"
+                  versionCode 9121301
+                  versionName "9.12.13.01"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2462,11 +2454,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.13 AAB
+      - name: Build Signed Release v9.12.13.01 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.13_AAB
+          name: Chowdown_v9.12.13.01_AAB
           path: app/build/outputs/bundle/release/*.aab
