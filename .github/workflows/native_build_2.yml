@@ -35,7 +35,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.13.01 Files
+      - name: Generate Project Structure and Copy v9.12.13.02 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -51,7 +51,7 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.13.01
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.13.02
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time, re, hashlib
@@ -62,7 +62,7 @@ jobs:
               allow_reuse_address = True
               daemon_threads = True
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.13.01"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.13.02"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -668,41 +668,52 @@ jobs:
               txt = str(msg_text or "").strip().upper()
               if not txt:
                   return None
-              tokens = txt.replace(",", " ").replace(".", " ").replace("!", " ").split()
-              if "STOP" in tokens or "UNSUBSCRIBE" in tokens or txt.startswith("STOP"):
+              clean_txt = re.sub(r"[^A-Z0-9\s]", " ", txt).strip()
+              tokens = clean_txt.split()
+              if any(w in tokens for w in ("STOP", "UNSUBSCRIBE", "NO", "OPT", "CANCEL")) or clean_txt.startswith(("STOP", "NO ")):
                   return "STOP"
-              if "YES" in tokens or txt.startswith("YES"):
+              if "YES" in tokens or clean_txt.startswith("YES"):
                   return "YES"
               return None
 
           def sync_winsms_replies_locked():
               sms_cfg = load_sms_config()
               if not sms_cfg.get("sms_enabled") or not sms_cfg.get("winsms_key"):
-                  return 0
+                  return {"ok": False, "updated": 0, "error": "Custom SMS is OFF or WinSMS API key is missing in SETUP."}
               api_key = sms_cfg["winsms_key"]
-              try:
-                  req = urllib.request.Request(
-                      "https://api.winsms.co.za/api/rest/v1/sms/incoming",
-                      method="GET"
-                  )
-                  req.add_header("AUTHORIZATION", api_key)
-                  req.add_header("Accept", "application/json")
-                  raw = urllib.request.urlopen(req, timeout=8, context=SSL_CTX).read().decode("utf-8")
-                  payload = json.loads(raw) if raw else {}
-              except Exception:
-                  return 0
+              payload = None
+              last_err = ""
+              for endpoint in (
+                  "https://api.winsms.co.za/api/rest/v1/sms/incoming/messages?limit=100&offset=0",
+                  "https://api.winsms.co.za/api/rest/v1/sms/incoming",
+              ):
+                  try:
+                      req = urllib.request.Request(endpoint, method="GET")
+                      req.add_header("AUTHORIZATION", api_key)
+                      req.add_header("Accept", "application/json")
+                      raw = urllib.request.urlopen(req, timeout=10, context=SSL_CTX).read().decode("utf-8")
+                      payload = json.loads(raw) if raw else {}
+                      last_err = ""
+                      break
+                  except urllib.error.HTTPError as he:
+                      last_err = f"WinSMS HTTP {he.code}"
+                  except Exception as ex:
+                      last_err = str(ex)
+
+              if payload is None:
+                  return {"ok": False, "updated": 0, "error": last_err or "Could not reach WinSMS."}
 
               incoming_list = []
               if isinstance(payload, list):
                   incoming_list = payload
               elif isinstance(payload, dict):
-                  for key in ("incomingMessages", "messages", "data", "items"):
+                  for key in ("incomingMessages", "messages", "data", "items", "results"):
                       if isinstance(payload.get(key), list):
                           incoming_list = payload[key]
                           break
 
               if not incoming_list:
-                  return 0
+                  return {"ok": True, "updated": 0, "checked": 0}
 
               state = load_json_safe(F_SMS_STATE, {"processed_ids": []})
               processed_set = set(str(x) for x in (state.get("processed_ids") or []))
@@ -713,10 +724,11 @@ jobs:
                   if not isinstance(item, dict):
                       continue
                   msg_id = str(
-                      item.get("id")
+                      item.get("incomingMessageId")
+                      or item.get("id")
                       or item.get("messageId")
                       or item.get("incomingId")
-                      or f"{item.get('mobileNumber', '')}_{item.get('receiveDate', '')}_{item.get('message', '')}_{idx}"
+                      or f"{item.get('mobileNumber', '')}_{item.get('receiveDate', '')}_{item.get('messageText', item.get('message', ''))}_{idx}"
                   )
                   if msg_id in processed_set:
                       continue
@@ -728,7 +740,13 @@ jobs:
                       or item.get("phoneNumber")
                       or ""
                   )
-                  body_raw = item.get("message") or item.get("text") or item.get("body") or ""
+                  body_raw = (
+                      item.get("messageText")
+                      or item.get("message")
+                      or item.get("text")
+                      or item.get("body")
+                      or ""
+                  )
                   ck = clean_phone_number(sender_raw)
                   detected = parse_reply_status(body_raw)
 
@@ -751,7 +769,7 @@ jobs:
               if updated_count > 0:
                   save(F_CONSENT, consents)
               save(F_SMS_STATE, {"processed_ids": list(processed_set)[-2000:]})
-              return updated_count
+              return {"ok": True, "updated": updated_count, "checked": len(incoming_list)}
 
           def _winsms_poller_loop():
               while True:
@@ -897,7 +915,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.13.01</title>
+            <title>Chowdown v9.12.13.02</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -947,7 +965,7 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.13.01");
+                const [appVersion, setAppVersion] = useState("v9.12.13.02");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [daysLeft, setDaysLeft] = useState(null);
@@ -989,6 +1007,7 @@ jobs:
                 const [phoneSearch, setPhoneSearch] = useState("");
                 const [selectedPhones, setSelectedPhones] = useState(new Set());
                 const [bulkSmsMessage, setBulkSmsMessage] = useState("Check out our latest specials today!");
+                const [isSyncingReplies, setIsSyncingReplies] = useState(false);
 
                 const filteredPhoneRecords = useMemo(() => {
                   const q = (phoneSearch || "").replace(/\s+/g, "").toLowerCase();
@@ -1471,6 +1490,33 @@ jobs:
                   } catch(e) { alert("Failed to cash out."); }
                 };
 
+                const handleSyncRepliesNow = async () => {
+                  if (isSyncingReplies) return;
+                  setIsSyncingReplies(true);
+                  try {
+                    const res = await fetch('/api/phones/sync', {
+                      method: 'POST',
+                      cache: 'no-store',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({})
+                    });
+                    const data = await res.json();
+                    if (Array.isArray(data.phones)) {
+                      applyPhoneRecords(data.phones);
+                    }
+                    if (!data.ok) {
+                      alert('WinSMS Sync Error: ' + (data.error || 'Failed to sync replies'));
+                    } else {
+                      alert(`WinSMS Sync Complete: Checked ${data.checked || 0} message(s), updated ${data.updated || 0} contact(s).`);
+                    }
+                  } catch (e) {
+                    setIsOnline(false);
+                    alert('⚠️ Network Offline! Could not sync WinSMS replies.');
+                  } finally {
+                    setIsSyncingReplies(false);
+                  }
+                };
+
                 const togglePhoneSelection = (phone) => {
                   const newSelected = new Set(selectedPhones);
                   if (newSelected.has(phone)) {
@@ -1928,9 +1974,18 @@ jobs:
                       React.createElement('div', { className: 'card' },
                         React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 } },
                           React.createElement('h4', { style: { color: '#facc15', margin: 0 } }, 'Select Contacts (' + selectedPhones.size + ' selected)'),
-                          React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', margin: 0 } },
-                            React.createElement('input', { type: 'checkbox', checked: selectedPhones.size === phoneNumbers.length && phoneNumbers.length > 0, onChange: selectAllPhones, style: { width: 16, height: 16, margin: 0 } }),
-                            'Select All Shown'
+                          React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+                            React.createElement('button', {
+                              type: 'button',
+                              disabled: isSyncingReplies,
+                              className: 'btn btn-blue',
+                              style: { padding: '6px 12px', fontSize: 12, opacity: isSyncingReplies ? 0.6 : 1 },
+                              onClick: handleSyncRepliesNow
+                            }, isSyncingReplies ? 'Syncing...' : '🔄 Sync Replies Now'),
+                            React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', margin: 0 } },
+                              React.createElement('input', { type: 'checkbox', checked: selectedPhones.size === phoneNumbers.length && phoneNumbers.length > 0, onChange: selectAllPhones, style: { width: 16, height: 16, margin: 0 } }),
+                              'Select All Shown'
+                            )
                           )
                         ),
                         React.createElement('input', {
@@ -2230,6 +2285,18 @@ jobs:
                           updated_list = delete_phone_number(data.get("phone", ""))
                           self._send_json(200, {"ok": True, "phones": updated_list})
 
+                  elif path == "/api/phones/sync":
+                      with lock:
+                          sync_res = sync_winsms_replies_locked()
+                          updated_list = get_phones_with_consent()
+                          self._send_json(200, {
+                              "ok": bool(sync_res.get("ok")),
+                              "updated": sync_res.get("updated", 0),
+                              "checked": sync_res.get("checked", 0),
+                              "error": sync_res.get("error", ""),
+                              "phones": updated_list
+                          })
+
                   elif path == "/api/bulk-sms":
                       with lock:
                           sync_winsms_replies_locked()
@@ -2351,8 +2418,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 9121301
-                  versionName "9.12.13.01"
+                  versionCode 9121302
+                  versionName "9.12.13.02"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2454,11 +2521,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.13.01 AAB
+      - name: Build Signed Release v9.12.13.02 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.13.01_AAB
+          name: Chowdown_v9.12.13.02_AAB
           path: app/build/outputs/bundle/release/*.aab
