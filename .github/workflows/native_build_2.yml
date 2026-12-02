@@ -35,7 +35,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.12 Files
+      - name: Generate Project Structure and Copy v9.12.13 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -51,7 +51,7 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.12
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.13
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time, re, hashlib
@@ -62,7 +62,7 @@ jobs:
               allow_reuse_address = True
               daemon_threads = True
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.12"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.13"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -897,7 +897,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.12</title>
+            <title>Chowdown v9.12.13</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -945,19 +945,13 @@ jobs:
 
               function App() {
                 const [role, setRole] = useState("ORDER");
-                const [setupTab, setSetupTab] = useState("GENERAL");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.12");
+                const [appVersion, setAppVersion] = useState("v9.12.13");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
-                const [deviceId, setDeviceId] = useState("");
                 const [daysLeft, setDaysLeft] = useState(null);
-                const [periodDays, setPeriodDays] = useState(null);
                 const [expiresAt, setExpiresAt] = useState("");
-                const [renewalKeyInput, setRenewalKeyInput] = useState("");
-                const [renewalFeedback, setRenewalFeedback] = useState({ ok: false, text: "" });
-                const [isRenewing, setIsRenewing] = useState(false);
                 const [menu, setMenu] = useState([]);
                 const [categories, setCategories] = useState(["CHICKEN", "SIDES", "DOGS", "DRINKS"]);
                 const [stock, setStock] = useState({});
@@ -1074,9 +1068,7 @@ jobs:
                       }
                       if (licRes.ok) {
                         const licData = await licRes.json();
-                        if (licData && licData.device_id) setDeviceId(String(licData.device_id));
                         if (licData && typeof licData.days_left === 'number') setDaysLeft(licData.days_left);
-                        if (licData && typeof licData.period_days === 'number') setPeriodDays(licData.period_days);
                         if (licData && licData.expires_at) setExpiresAt(String(licData.expires_at));
                       }
                       if (res.ok) {
@@ -1135,64 +1127,6 @@ jobs:
 
                 const expiryLabel = daysLeft === null ? '...' : (daysLeft < 0 ? 'Expired' : (daysLeft + 'd left'));
                 const isLowDays = typeof daysLeft === 'number' && daysLeft <= 7;
-
-                const handleCopyDeviceId = async () => {
-                  if (!deviceId) return;
-                  try {
-                    if (navigator.clipboard && navigator.clipboard.writeText) {
-                      await navigator.clipboard.writeText(deviceId);
-                    } else {
-                      const ta = document.createElement('textarea');
-                      ta.value = deviceId;
-                      document.body.appendChild(ta);
-                      ta.select();
-                      document.execCommand('copy');
-                      document.body.removeChild(ta);
-                    }
-                    alert('Device ID copied: ' + deviceId);
-                  } catch (e) {
-                    alert('Device ID: ' + deviceId);
-                  }
-                };
-
-                const handleRenewLicense = async (e) => {
-                  e.preventDefault();
-                  const cleanKey = (renewalKeyInput || "").trim();
-                  if (!cleanKey) {
-                    setRenewalFeedback({ ok: false, text: "Please enter a renewal activation key." });
-                    return;
-                  }
-                  setIsRenewing(true);
-                  setRenewalFeedback({ ok: false, text: "" });
-                  try {
-                    const res = await fetch('/api/license/renew', {
-                      method: 'POST',
-                      cache: 'no-store',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ license_key: cleanKey })
-                    });
-                    const data = await res.json();
-                    if (data && data.ok) {
-                      if (typeof data.days_left === 'number') setDaysLeft(data.days_left);
-                      if (typeof data.period_days === 'number') setPeriodDays(data.period_days);
-                      if (data.expires_at) setExpiresAt(String(data.expires_at));
-                      setRenewalKeyInput("");
-                      setRenewalFeedback({
-                        ok: true,
-                        text: `License renewed! Active for ${data.period_days || data.days_left} day(s) (Expires: ${data.expires_at}).`
-                      });
-                    } else {
-                      setRenewalFeedback({
-                        ok: false,
-                        text: (data && data.error) || "Invalid renewal activation key."
-                      });
-                    }
-                  } catch (err) {
-                    setRenewalFeedback({ ok: false, text: "Network error applying renewal key." });
-                  } finally {
-                    setIsRenewing(false);
-                  }
-                };
 
                 const handleReconnect = () => {
                   const lastOrigin = localStorage.getItem("pos_last_origin") || displayedServerUrl || window.location.origin;
@@ -1808,191 +1742,90 @@ jobs:
                         )
                       ))
                     ) : role === 'SETUP' && isServerTab ? React.createElement('div', null,
-                      React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 } },
-                        React.createElement('h3', { style: { color: '#facc15', margin: 0 } }, 'Setup & Administrative Controls'),
-                        React.createElement('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                          React.createElement('button', {
-                            type: 'button',
-                            className: 'btn ' + (setupTab === 'GENERAL' ? 'btn-yellow' : 'btn-zinc'),
-                            onClick: () => setSetupTab('GENERAL')
-                          }, '⚙️ GENERAL SETUP'),
-                          React.createElement('button', {
-                            type: 'button',
-                            className: 'btn ' + (setupTab === 'RENEWAL' ? 'btn-yellow' : 'btn-zinc'),
-                            onClick: () => setSetupTab('RENEWAL')
-                          }, '🔑 LICENSE RENEWAL')
+                      React.createElement('h3', { style: { color: '#facc15', marginBottom: 14 } }, 'Setup & Administrative Controls'),
+                      React.createElement('div', { className: 'card' },
+                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Invoice & Store Name'),
+                        React.createElement('form', { onSubmit: handleSaveStoreConfig },
+                          React.createElement('input', {
+                            type: 'text',
+                            placeholder: 'Enter business name for invoices & SMS',
+                            value: storeNameInput,
+                            onChange: e => setStoreNameInput(e.target.value)
+                          }),
+                          React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Save Store / Invoice Name')
                         )
                       ),
-                      setupTab === 'RENEWAL' ? React.createElement('div', null,
-                        React.createElement('div', { className: 'card', style: { border: '2px solid ' + (isLowDays ? '#ef4444' : '#facc15') } },
-                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, '⏳ Days Till Expiry'),
-                          React.createElement('div', {
-                            style: {
-                              fontSize: 38,
-                              fontWeight: '800',
-                              color: isLowDays ? '#fca5a5' : '#4ade80',
-                              marginBottom: 8
-                            }
-                          }, daysLeft === null ? 'Loading...' : (daysLeft < 0 ? ('Expired (' + Math.abs(daysLeft) + 'd ago)') : (daysLeft + (daysLeft === 1 ? ' Day' : ' Days') + ' Left'))),
-                          expiresAt && React.createElement('div', { style: { color: '#d4d4d8', fontSize: 14 } }, 'Expiry Date: ', React.createElement('strong', null, expiresAt)),
-                          periodDays && React.createElement('div', { style: { color: '#a1a1aa', fontSize: 13, marginTop: 4 } }, 'Current License Period: ', periodDays, ' day(s)')
-                        ),
-                        deviceId && React.createElement('div', { className: 'card' },
-                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 8px 0' } }, '📱 Your Device ID'),
-                          React.createElement('div', {
-                            style: {
-                              fontSize: 24,
-                              fontWeight: '800',
-                              fontFamily: 'monospace',
-                              color: '#facc15',
-                              letterSpacing: 1,
-                              marginBottom: 12,
-                              userSelect: 'all',
-                              wordBreak: 'break-all'
-                            }
-                          }, deviceId),
-                          React.createElement('button', {
-                            type: 'button',
-                            className: 'btn btn-yellow',
-                            style: { width: '100%' },
-                            onClick: handleCopyDeviceId
-                          }, '📋 Copy Device ID')
-                        ),
-                        React.createElement('div', { className: 'card', style: { border: '2px solid #2563eb' } },
-                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, '🔑 Enter Renewal Activation Code'),
-                          React.createElement('form', { onSubmit: handleRenewLicense },
+                      React.createElement('div', { className: 'card' },
+                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Custom SMS Settings (WinSMS)'),
+                        isEditingSms && React.createElement('div', { style: { color: '#facc15', fontSize: 12, marginBottom: 8 } }, 'Editing SMS settings — background refresh paused until saved.'),
+                        React.createElement('form', { onSubmit: handleSaveSmsConfig },
+                          React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, cursor: 'pointer', fontWeight: 'bold' } },
                             React.createElement('input', {
-                              type: 'text',
-                              placeholder: 'Paste your new activation key here',
-                              value: renewalKeyInput,
-                              onChange: e => setRenewalKeyInput(e.target.value),
-                              style: { fontFamily: 'monospace', fontWeight: 'bold' }
-                            }),
-                            renewalFeedback.text && React.createElement('div', {
-                              style: {
-                                padding: 10,
-                                borderRadius: 8,
-                                marginBottom: 10,
-                                fontSize: 14,
-                                fontWeight: '700',
-                                background: renewalFeedback.ok ? '#064e3b' : '#7f1d1d',
-                                color: renewalFeedback.ok ? '#6ee7b7' : '#fca5a5',
-                                border: '1px solid ' + (renewalFeedback.ok ? '#10b981' : '#ef4444')
-                              }
-                            }, renewalFeedback.text),
-                            React.createElement('button', {
-                              type: 'submit',
-                              disabled: isRenewing,
-                              className: 'btn btn-blue',
-                              style: { width: '100%', opacity: isRenewing ? 0.6 : 1 }
-                            }, isRenewing ? 'Activating...' : '✅ Activate Renewal Key')
-                          )
-                        ),
-                        React.createElement('div', { className: 'card' },
-                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 12px 0' } }, '📩 Request Renewal Activation Code'),
-                          React.createElement('p', { style: { color: '#e4e4e7', fontSize: 15, margin: '0 0 12px 0' } },
-                            'Send your Device ID via email or WhatsApp to get a renewal activation code:'
-                          ),
-                          React.createElement('div', { style: { background: '#27272a', padding: 12, borderRadius: 10, marginBottom: 10 } },
-                            React.createElement('div', { style: { fontSize: 12, color: '#a1a1aa', marginBottom: 4 } }, 'EMAIL ADDRESS FOR RENEWAL ACTIVATION CODE'),
-                            React.createElement('div', { style: { fontSize: 18, fontWeight: '700', color: '#facc15', userSelect: 'all' } }, 'willowton7@gmail.com')
-                          ),
-                          React.createElement('div', { style: { background: '#27272a', padding: 12, borderRadius: 10, marginBottom: 14 } },
-                            React.createElement('div', { style: { fontSize: 12, color: '#a1a1aa', marginBottom: 4 } }, 'WHATSAPP TELEPHONE NUMBER'),
-                            React.createElement('div', { style: { fontSize: 18, fontWeight: '700', color: '#4ade80', userSelect: 'all' } }, '+27837869000')
-                          ),
-                          React.createElement('a', {
-                            href: 'https://wa.me/27837869000?text=' + encodeURIComponent('Hello, I would like a renewal activation code for ' + storeName + (deviceId ? (' (Device ID: ' + deviceId + ')') : '') + '.'),
-                            target: '_blank',
-                            className: 'btn btn-green',
-                            style: { display: 'block', textAlign: 'center', textDecoration: 'none' }
-                          }, '💬 Message on WhatsApp (+27837869000)')
-                        )
-                      ) : React.createElement('div', null,
-                        React.createElement('div', { className: 'card' },
-                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Invoice & Store Name'),
-                          React.createElement('form', { onSubmit: handleSaveStoreConfig },
-                            React.createElement('input', {
-                              type: 'text',
-                              placeholder: 'Enter business name for invoices & SMS',
-                              value: storeNameInput,
-                              onChange: e => setStoreNameInput(e.target.value)
-                            }),
-                            React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Save Store / Invoice Name')
-                          )
-                        ),
-                        React.createElement('div', { className: 'card' },
-                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Custom SMS Settings (WinSMS)'),
-                          isEditingSms && React.createElement('div', { style: { color: '#facc15', fontSize: 12, marginBottom: 8 } }, 'Editing SMS settings — background refresh paused until saved.'),
-                          React.createElement('form', { onSubmit: handleSaveSmsConfig },
-                            React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, cursor: 'pointer', fontWeight: 'bold' } },
-                              React.createElement('input', {
-                                type: 'checkbox',
-                                checked: smsEnabled,
-                                onChange: e => {
-                                  setEditingSmsFlag(true);
-                                  setSmsEnabled(e.target.checked);
-                                },
-                                style: { width: 20, height: 20, margin: 0 }
-                              }),
-                              'Activate Custom SMS (Customer WinSMS Account)'
-                            ),
-                            React.createElement('input', {
-                              type: 'text',
-                              placeholder: 'Enter customer WinSMS API Key',
-                              value: winsmsKeyInput,
-                              onFocus: () => setEditingSmsFlag(true),
+                              type: 'checkbox',
+                              checked: smsEnabled,
                               onChange: e => {
                                 setEditingSmsFlag(true);
-                                setWinsmsKeyInput(e.target.value);
+                                setSmsEnabled(e.target.checked);
                               },
-                              style: { opacity: 1 }
+                              style: { width: 20, height: 20, margin: 0 }
                             }),
-                            React.createElement('button', { className: 'btn btn-blue', type: 'submit', style: { width: '100%' } }, 'Save SMS Settings')
-                          )
-                        ),
-                        React.createElement('div', { className: 'card' },
-                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'End-of-Day Cash Out'),
-                          React.createElement('button', { className: 'btn btn-red', style: { width: '100%', marginBottom: 10 }, onClick: handleCashOutDay }, '💰 Cash Out Day (Archive & Clear Orders)'),
-                          React.createElement('h4', { style: { color: '#facc15', margin: '15px 0 10px 0' } }, 'Order Counter Management'),
-                          React.createElement('p', { style: { color: '#a1a1aa', fontSize: 14 } }, 'Current Next Order #: ' + currentCounter),
-                          React.createElement('button', { className: 'btn btn-blue', onClick: handleResetCounter }, '⚙️ Reset / Change Order Counter')
-                        ),
-                        React.createElement('div', { className: 'card' },
-                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Manage Categories'),
-                          React.createElement('form', { onSubmit: handleAddCategory },
-                            React.createElement('input', { type: 'text', placeholder: 'New Category Name', value: newCategoryName, onChange: e => setNewCategoryName(e.target.value) }),
-                            React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Add Category')
+                            'Activate Custom SMS (Customer WinSMS Account)'
                           ),
-                          React.createElement('div', { style: { marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
-                            categories.map(c => React.createElement('div', { key: c, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#27272a', padding: '6px 10px', borderRadius: 8 } },
-                              React.createElement('span', { style: { fontSize: 13, fontWeight: 'bold' } }, c),
-                              React.createElement('div', { style: { display: 'flex', gap: 6 } },
-                                React.createElement('button', { type: 'button', className: 'btn btn-blue', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleEditCategory(c) }, 'Edit'),
-                                React.createElement('button', { type: 'button', className: 'btn btn-red', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleDeleteCategory(c) }, 'Delete')
-                              )
-                            ))
-                          )
+                          React.createElement('input', {
+                            type: 'text',
+                            placeholder: 'Enter customer WinSMS API Key',
+                            value: winsmsKeyInput,
+                            onFocus: () => setEditingSmsFlag(true),
+                            onChange: e => {
+                              setEditingSmsFlag(true);
+                              setWinsmsKeyInput(e.target.value);
+                            },
+                            style: { opacity: 1 }
+                          }),
+                          React.createElement('button', { className: 'btn btn-blue', type: 'submit', style: { width: '100%' } }, 'Save SMS Settings')
+                        )
+                      ),
+                      React.createElement('div', { className: 'card' },
+                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'End-of-Day Cash Out'),
+                        React.createElement('button', { className: 'btn btn-red', style: { width: '100%', marginBottom: 10 }, onClick: handleCashOutDay }, '💰 Cash Out Day (Archive & Clear Orders)'),
+                        React.createElement('h4', { style: { color: '#facc15', margin: '15px 0 10px 0' } }, 'Order Counter Management'),
+                        React.createElement('p', { style: { color: '#a1a1aa', fontSize: 14 } }, 'Current Next Order #: ' + currentCounter),
+                        React.createElement('button', { className: 'btn btn-blue', onClick: handleResetCounter }, '⚙️ Reset / Change Order Counter')
+                      ),
+                      React.createElement('div', { className: 'card' },
+                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Manage Categories'),
+                        React.createElement('form', { onSubmit: handleAddCategory },
+                          React.createElement('input', { type: 'text', placeholder: 'New Category Name', value: newCategoryName, onChange: e => setNewCategoryName(e.target.value) }),
+                          React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Add Category')
                         ),
-                        React.createElement('div', { className: 'card' },
-                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Add Menu Item'),
-                          React.createElement('form', { onSubmit: handleAddMenuItem },
-                            React.createElement('input', { type: 'text', placeholder: 'Item Name', value: newItemName, onChange: e => setNewItemName(e.target.value) }),
-                            React.createElement('select', { value: newItemCat, onChange: e => setNewItemCat(e.target.value) }, categories.map(c => React.createElement('option', { key: c, value: c }, c))),
-                            React.createElement('input', { type: 'number', placeholder: 'Price (R)', value: newItemPrice, onChange: e => setNewItemPrice(e.target.value) }),
-                            React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Add Item')
-                          )
-                        ),
-                        React.createElement('div', { className: 'card' },
-                          React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Manage Menu Items'),
-                          menu.map(m => React.createElement('div', { key: m.id, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid #27272a' } },
-                            React.createElement('span', null, m.name, ' (R', m.price, ')'),
+                        React.createElement('div', { style: { marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
+                          categories.map(c => React.createElement('div', { key: c, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#27272a', padding: '6px 10px', borderRadius: 8 } },
+                            React.createElement('span', { style: { fontSize: 13, fontWeight: 'bold' } }, c),
                             React.createElement('div', { style: { display: 'flex', gap: 6 } },
-                              React.createElement('button', { className: 'btn btn-blue', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleEditMenuItem(m) }, 'Edit'),
-                              React.createElement('button', { className: 'btn btn-red', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleDeleteMenuItem(m.id) }, 'Delete')
+                              React.createElement('button', { type: 'button', className: 'btn btn-blue', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleEditCategory(c) }, 'Edit'),
+                              React.createElement('button', { type: 'button', className: 'btn btn-red', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleDeleteCategory(c) }, 'Delete')
                             )
                           ))
                         )
+                      ),
+                      React.createElement('div', { className: 'card' },
+                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Add Menu Item'),
+                        React.createElement('form', { onSubmit: handleAddMenuItem },
+                          React.createElement('input', { type: 'text', placeholder: 'Item Name', value: newItemName, onChange: e => setNewItemName(e.target.value) }),
+                          React.createElement('select', { value: newItemCat, onChange: e => setNewItemCat(e.target.value) }, categories.map(c => React.createElement('option', { key: c, value: c }, c))),
+                          React.createElement('input', { type: 'number', placeholder: 'Price (R)', value: newItemPrice, onChange: e => setNewItemPrice(e.target.value) }),
+                          React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Add Item')
+                        )
+                      ),
+                      React.createElement('div', { className: 'card' },
+                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Manage Menu Items'),
+                        menu.map(m => React.createElement('div', { key: m.id, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid #27272a' } },
+                          React.createElement('span', null, m.name, ' (R', m.price, ')'),
+                          React.createElement('div', { style: { display: 'flex', gap: 6 } },
+                            React.createElement('button', { className: 'btn btn-blue', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleEditMenuItem(m) }, 'Edit'),
+                            React.createElement('button', { className: 'btn btn-red', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleDeleteMenuItem(m.id) }, 'Delete')
+                          )
+                        ))
                       )
                     ) : role === 'SALES' && isServerTab ? React.createElement('div', null,
                       React.createElement('h3', { style: { color: '#facc15' } }, 'Live Sales Report'),
@@ -2526,8 +2359,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 91212
-                  versionName "9.12.12"
+                  versionCode 91213
+                  versionName "9.12.13"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2629,11 +2462,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.12 AAB
+      - name: Build Signed Release v9.12.13 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.12_AAB
+          name: Chowdown_v9.12.13_AAB
           path: app/build/outputs/bundle/release/*.aab
