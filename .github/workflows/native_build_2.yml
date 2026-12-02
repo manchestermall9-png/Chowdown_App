@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - Commercial7
-      - commercial8
+      - Commercial8
   workflow_dispatch:
 
 env:
