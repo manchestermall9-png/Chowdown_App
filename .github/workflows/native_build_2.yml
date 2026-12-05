@@ -35,7 +35,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.13.05 Files
+      - name: Generate Project Structure and Copy v9.12.13.06 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -51,7 +51,7 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.13.05
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.13.06
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time, re, hashlib
@@ -62,7 +62,7 @@ jobs:
               allow_reuse_address = True
               daemon_threads = True
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.13.05"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.13.06"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -915,7 +915,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.13.05</title>
+            <title>Chowdown v9.12.13.06</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -937,6 +937,7 @@ jobs:
               .receipt-header { font-weight: 800; font-size: 1.4em; margin-bottom: 4px; }
               .receipt-phone { font-weight: 800; font-size: 1.05em; }
               .receipt-item { font-size: 0.7em; line-height: 1.35; }
+              .receipt-footer { font-size: 0.7em; line-height: 1.3; margin-top: 6px; }
               .columns-grid{display:grid;grid-template-columns:repeat(3, 1fr);gap:12px}
               .col{border-radius:12px;padding:12px;min-height:60vh}
               .received-col{background:#ffffff;color:#000000;border:1px solid #e4e4e7}
@@ -967,7 +968,7 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.13.05");
+                const [appVersion, setAppVersion] = useState("v9.12.13.06");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [daysLeft, setDaysLeft] = useState(null);
@@ -1175,15 +1176,14 @@ jobs:
 
                   const ESC = '\x1b';
                   const GS = '\x1d';
-                  // Increased ~40% for Order # and Store Name (Font A + Bold + Double-Height, with Double-Width on Order #)
                   const orderNumBigOn = ESC + '!' + '\x38' + ESC + 'M' + '\x00' + GS + '!' + '\x11';
                   const storeHeaderBigOn = ESC + '!' + '\x18' + ESC + 'M' + '\x00' + GS + '!' + '\x01';
                   const totalBigOn = ESC + '!' + '\x08' + ESC + 'M' + '\x01' + GS + '!' + '\x01';
                   const phoneBoldOn = ESC + '!' + '\x08' + ESC + 'M' + '\x01';
                   const boldCompactOn = ESC + '!' + '\x08' + ESC + 'M' + '\x01';
                   const compactFontB = ESC + '!' + '\x00' + ESC + 'M' + '\x01';
-                  // ~30% smaller for item & price lines using ESC/POS Font B + 75% vertical scale (GS ! 0x00 with Font B + line spacing tight)
                   const smallItemsOn = ESC + '!' + '\x01' + ESC + 'M' + '\x01' + ESC + '3' + '\x12' + GS + '!' + '\x00';
+                  const smallFooterOn = ESC + '!' + '\x01' + ESC + 'M' + '\x01' + ESC + '3' + '\x10' + GS + '!' + '\x00';
                   const resetLineSpacing = ESC + '2';
                   const resetSize = GS + '!' + '\x00' + ESC + '!' + '\x00' + ESC + 'M' + '\x00' + ESC + '2';
 
@@ -1199,7 +1199,7 @@ jobs:
                     text += `${i.qty}x ${i.name} @ R${i.price} ea = R${i.qty * i.price}\n`;
                   });
 
-                  text += `${resetLineSpacing}${boldCompactOn}----------------------------------------\n${totalBigOn}TOTAL: R${totalVal} (${payLabel})\n${resetSize}${boldCompactOn}========================================\n${compactFontB}    Thank You For Eating With Us    \nPlease collect your order at ${headerName}.\n${boldCompactOn}========================================\n\n\n${resetSize}`;
+                  text += `${resetLineSpacing}${boldCompactOn}----------------------------------------\n${totalBigOn}TOTAL: R${totalVal} (${payLabel})\n${resetSize}${boldCompactOn}========================================\n${smallFooterOn}      Thank You For Eating With Us      \n  Please collect your order at ${headerName}.\n${resetLineSpacing}${boldCompactOn}========================================\n\n\n${resetSize}`;
 
                   const safeBase64 = btoa(unescape(encodeURIComponent(text)));
                   const rawUrl = "rawbt:data:text/plain;base64," + safeBase64;
@@ -1772,7 +1772,8 @@ jobs:
                           React.createElement('div', { className: 'receipt-header' }, storeName.toUpperCase() + ' — ORDER #' + currentCounter + ' [' + paymentMethod + ']'),
                           customerPhone && React.createElement('div', { className: 'receipt-phone' }, 'Phone: ' + customerPhone),
                           cartItems.map((ci, idx) => React.createElement('div', { key: idx, className: 'receipt-item' }, ci.qty + 'x ' + ci.name + ' - R' + (ci.qty * ci.price))),
-                          React.createElement('div', { style: { fontWeight: 'bold', marginTop: 6 } }, 'TOTAL: R' + totalAmount + ' (' + paymentMethod + ')')
+                          React.createElement('div', { style: { fontWeight: 'bold', marginTop: 6 } }, 'TOTAL: R' + totalAmount + ' (' + paymentMethod + ')'),
+                          React.createElement('div', { className: 'receipt-footer' }, 'Thank You For Eating With Us. Please collect your order at ' + storeName.toUpperCase() + '.')
                         ),
                         React.createElement('div', { style: { display: 'flex', gap: 10 } },
                           React.createElement('button', { type: 'button', className: 'btn btn-zinc', style: { flex: 1, padding: 14 }, onClick: () => triggerPrint(currentCounter, cartItems, totalAmount, customerPhone, paymentMethod) }, '🖨️ Print'),
@@ -2428,8 +2429,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 9121305
-                  versionName "9.12.13.05"
+                  versionCode 9121306
+                  versionName "9.12.13.06"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2531,11 +2532,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.13.05 AAB
+      - name: Build Signed Release v9.12.13.06 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.13.05_AAB
+          name: Chowdown_v9.12.13.06_AAB
           path: app/build/outputs/bundle/release/*.aab
