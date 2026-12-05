@@ -34,7 +34,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.14.00.01 Files
+      - name: Generate Project Structure and Copy v9.14.00.02 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -50,7 +50,7 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.14.00.01
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.14.00.02
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time, re, hashlib
@@ -61,7 +61,7 @@ jobs:
               allow_reuse_address = True
               daemon_threads = True
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.14.00.01"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.14.00.02"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -76,7 +76,6 @@ jobs:
           F_STK = os.path.join(DIR, "stock.json")
           F_MEN = os.path.join(DIR, "menu.json")
           F_CAT = os.path.join(DIR, "categories.json")
-          F_PRESETS = os.path.join(DIR, "note_presets.json")
           F_CNT = os.path.join(DIR, "counter.json")
           F_PHN = os.path.join(DIR, "phone_numbers.txt")
           F_CONSENT = os.path.join(DIR, "phone_consents.json")
@@ -89,14 +88,41 @@ jobs:
           orders = []
           stock = {"chicken": 25, "chips": 15, "fish": 10, "tea": 30}
           menu = [
-              {"id": "chicken", "name": "1/4 Chicken & Chips", "cat": "CHICKEN", "price": 60},
-              {"id": "chips", "name": "Large Chips", "cat": "SIDES", "price": 30},
-              {"id": "fish", "name": "Fish & Chips", "cat": "DOGS", "price": 55},
-              {"id": "tea", "name": "Bush Tea / Coffee", "cat": "DRINKS", "price": 15}
+              {"id": "chicken", "name": "1/4 Chicken & Chips", "cat": "CHICKEN", "price": 60, "presets": ["Mild", "Hot", "No Sauce", "Extra Sauce"]},
+              {"id": "chips", "name": "Large Chips", "cat": "SIDES", "price": 30, "presets": ["Salt & Vinegar", "Extra Salt", "No Salt"]},
+              {"id": "fish", "name": "Fish & Chips", "cat": "DOGS", "price": 55, "presets": ["Tartar Sauce", "No Tartar", "Well Done"]},
+              {"id": "tea", "name": "Bush Tea / Coffee", "cat": "DRINKS", "price": 15, "presets": ["No Sugar", "1 Sugar", "2 Sugars", "Black"]}
           ]
           categories = ["CHICKEN", "SIDES", "DOGS", "DRINKS"]
-          note_presets = ["No Tomato", "No Onion", "Extra Cheese", "Mild", "Hot", "No Sauce", "Well Done", "Extra Sauce"]
           counter = 1
+
+          def normalize_presets_list(raw):
+              if isinstance(raw, str):
+                  items = raw.split(",")
+              elif isinstance(raw, list):
+                  items = raw
+              else:
+                  return []
+              seen = set()
+              out = []
+              for x in items:
+                  clean = str(x or "").strip()
+                  if clean and clean.lower() not in seen:
+                      seen.add(clean.lower())
+                      out.append(clean)
+              return out
+
+          def normalize_menu_list(raw_menu):
+              if not isinstance(raw_menu, list):
+                  return []
+              out = []
+              for item in raw_menu:
+                  if not isinstance(item, dict):
+                      continue
+                  m = dict(item)
+                  m["presets"] = normalize_presets_list(m.get("presets", []))
+                  out.append(m)
+              return out
 
           def load_json_safe(path, default):
               try:
@@ -369,11 +395,8 @@ jobs:
 
           orders = load_json_safe(F_ORD, orders)
           stock = load_json_safe(F_STK, stock)
-          menu = load_json_safe(F_MEN, menu)
+          menu = normalize_menu_list(load_json_safe(F_MEN, menu))
           categories = load_json_safe(F_CAT, categories)
-          loaded_presets = load_json_safe(F_PRESETS, note_presets)
-          if isinstance(loaded_presets, list):
-              note_presets = [str(x).strip() for x in loaded_presets if str(x).strip()]
           cnt_data = load_json_safe(F_CNT, {})
           if isinstance(cnt_data, dict) and "counter" in cnt_data:
               counter = cnt_data.get("counter", 1)
@@ -919,7 +942,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.14.00.01</title>
+            <title>Chowdown v9.14.00.02</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -974,19 +997,31 @@ jobs:
                 });
               };
 
+              const parsePresetsStr = (raw) => {
+                const parts = Array.isArray(raw) ? raw : String(raw || "").split(",");
+                const seen = new Set();
+                const out = [];
+                parts.forEach(p => {
+                  const clean = String(p || "").trim();
+                  if (clean && !seen.has(clean.toLowerCase())) {
+                    seen.add(clean.toLowerCase());
+                    out.push(clean);
+                  }
+                });
+                return out;
+              };
+
               function App() {
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.14.00.01");
+                const [appVersion, setAppVersion] = useState("v9.14.00.02");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [daysLeft, setDaysLeft] = useState(null);
                 const [expiresAt, setExpiresAt] = useState("");
                 const [menu, setMenu] = useState([]);
                 const [categories, setCategories] = useState(["CHICKEN", "SIDES", "DOGS", "DRINKS"]);
-                const [notePresets, setNotePresets] = useState(["No Tomato", "No Onion", "Extra Cheese", "Mild", "Hot", "No Sauce", "Well Done", "Extra Sauce"]);
-                const [newPresetText, setNewPresetText] = useState("");
                 const [stock, setStock] = useState({});
                 const [orders, setOrders] = useState([]);
                 const [dailySalesHistory, setDailySalesHistory] = useState([]);
@@ -1016,6 +1051,7 @@ jobs:
                 const [newItemName, setNewItemName] = useState("");
                 const [newItemCat, setNewItemCat] = useState("CHICKEN");
                 const [newItemPrice, setNewItemPrice] = useState("");
+                const [newItemPresets, setNewItemPresets] = useState("");
                 const [newItemStock, setNewItemStock] = useState("20");
                 const [newCategoryName, setNewCategoryName] = useState("");
 
@@ -1079,7 +1115,7 @@ jobs:
                     if (isPollingRef.current || isSubmittingRef.current) return;
                     isPollingRef.current = true;
                     try {
-                      const [vRes, infoRes, licRes, res, sRes, mRes, cRes, prRes, cntRes] = await Promise.all([
+                      const [vRes, infoRes, licRes, res, sRes, mRes, cRes, cntRes] = await Promise.all([
                         apiGet('/api/version'),
                         apiGet('/api/server_info'),
                         apiGet('/api/license_status'),
@@ -1087,7 +1123,6 @@ jobs:
                         apiGet('/api/stock'),
                         apiGet('/api/menu'),
                         apiGet('/api/categories'),
-                        apiGet('/api/note_presets'),
                         apiGet('/api/counter')
                       ]);
 
@@ -1114,12 +1149,13 @@ jobs:
                         setIsOnline(false);
                       }
                       if (sRes.ok) setStock(await sRes.json());
-                      if (mRes.ok) setMenu(await mRes.json());
-                      if (cRes.ok) setCategories(await cRes.json());
-                      if (prRes.ok) {
-                        const prList = await prRes.json();
-                        if (Array.isArray(prList)) setNotePresets(prList);
+                      if (mRes.ok) {
+                        const mList = await mRes.json();
+                        if (Array.isArray(mList)) {
+                          setMenu(mList.map(m => ({ ...m, presets: parsePresetsStr(m.presets) })));
+                        }
                       }
+                      if (cRes.ok) setCategories(await cRes.json());
                       if (cntRes.ok) {
                         const cntData = await cntRes.json();
                         setCurrentCounter(cntData.counter);
@@ -1275,9 +1311,10 @@ jobs:
                       lineId: l.lineId,
                       id: l.itemId,
                       name: item ? item.name : l.itemId,
+                      presets: item ? parsePresetsStr(item.presets) : [],
                       qty: l.qty,
                       price: item ? item.price : 0,
-                      note: (l.note || "").trim(),
+                      note: l.note || "",
                       ticked: false
                     };
                   });
@@ -1339,7 +1376,7 @@ jobs:
                     name: it.name,
                     qty: it.qty,
                     price: it.price,
-                    note: it.note,
+                    note: (it.note || "").trim(),
                     ticked: false
                   }));
                   const totalSnapshot = totalAmount;
@@ -1515,55 +1552,23 @@ jobs:
                   }
                 };
 
-                const handleAddPreset = async (e) => {
-                  e.preventDefault();
-                  const clean = (newPresetText || "").trim();
-                  if (!clean) return;
-                  if (notePresets.some(p => p.toLowerCase() === clean.toLowerCase())) {
-                    return alert("Quick note already exists.");
-                  }
-                  const updated = [...notePresets, clean];
-                  try {
-                    await fetch('/api/note_presets', {
-                      method: 'POST',
-                      cache: 'no-store',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(updated)
-                    });
-                    setNotePresets(updated);
-                    setNewPresetText("");
-                  } catch (err) {
-                    alert("Failed to save quick note.");
-                  }
-                };
-
-                const handleDeletePreset = async (presetToRemove) => {
-                  const updated = notePresets.filter(p => p !== presetToRemove);
-                  try {
-                    await fetch('/api/note_presets', {
-                      method: 'POST',
-                      cache: 'no-store',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(updated)
-                    });
-                    setNotePresets(updated);
-                  } catch (err) {
-                    alert("Failed to remove quick note.");
-                  }
-                };
-
                 const handleAddMenuItem = async (e) => {
                   e.preventDefault();
-                  if (!newItemName || !newItemPrice) return alert("Enter item name and price");
-                  const id = newItemName.toLowerCase().replace(/\s+/g, '_');
+                  if (!newItemName.trim() || !newItemPrice) return alert("Enter item name and price");
+                  const cleanName = newItemName.trim();
+                  const id = cleanName.toLowerCase().replace(/\s+/g, '_');
                   const price = parseFloat(newItemPrice);
-                  const newMenu = [...menu, { id, name: newItemName, cat: newItemCat, price }];
+                  const presetsList = parsePresetsStr(newItemPresets);
+                  const newMenu = [...menu, { id, name: cleanName, cat: newItemCat, price, presets: presetsList }];
                   const newStock = { ...stock, [id]: parseInt(newItemStock) || 10 };
                   try {
                     await fetch('/api/menu', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newMenu) });
                     await fetch('/api/stock', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newStock) });
-                    setMenu(newMenu); setStock(newStock);
-                    setNewItemName(""); setNewItemPrice("");
+                    setMenu(newMenu);
+                    setStock(newStock);
+                    setNewItemName("");
+                    setNewItemPrice("");
+                    setNewItemPresets("");
                     alert("Menu item added!");
                   } catch(e) { alert("Failed to add item."); }
                 };
@@ -1584,8 +1589,12 @@ jobs:
                   if (newPriceStr === null) return;
                   const newPrice = parseFloat(newPriceStr);
                   if (isNaN(newPrice)) return alert("Invalid price entered.");
+                  const currentPresetsStr = parsePresetsStr(item.presets).join(", ");
+                  const newPresetsRaw = prompt("Edit quick-tap custom options (comma-separated, e.g. Mild, Hot, No Sauce):", currentPresetsStr);
+                  if (newPresetsRaw === null) return;
+                  const updatedPresets = parsePresetsStr(newPresetsRaw);
 
-                  const updatedMenu = menu.map(m => m.id === item.id ? { ...m, name: newName.trim(), price: newPrice } : m);
+                  const updatedMenu = menu.map(m => m.id === item.id ? { ...m, name: newName.trim(), price: newPrice, presets: updatedPresets } : m);
                   try {
                     await fetch('/api/menu', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatedMenu) });
                     setMenu(updatedMenu);
@@ -1937,8 +1946,8 @@ jobs:
                               }, '✕')
                             )
                           ),
-                          notePresets.length > 0 && React.createElement('div', { className: 'preset-row' },
-                            notePresets.map(pr => {
+                          ci.presets.length > 0 && React.createElement('div', { className: 'preset-row' },
+                            ci.presets.map(pr => {
                               const active = hasPresetSelected(ci.note, pr);
                               return React.createElement('button', {
                                 key: pr,
@@ -1951,7 +1960,7 @@ jobs:
                           React.createElement('input', {
                             type: 'text',
                             className: 'note-input',
-                            placeholder: '📝 Tap presets above or type custom note...',
+                            placeholder: ci.presets.length > 0 ? '📝 Tap presets above or type extra custom option...' : '📝 Type custom option / note...',
                             value: ci.note,
                             onChange: e => updateLineNote(ci.lineId, e.target.value)
                           })
@@ -1978,7 +1987,7 @@ jobs:
                           customerPhone && React.createElement('div', { className: 'receipt-phone' }, 'Phone: ' + customerPhone),
                           cartItems.map((ci, idx) => React.createElement('div', { key: idx },
                             React.createElement('div', { className: 'receipt-item' }, ci.qty + 'x ' + ci.name + ' - R' + (ci.qty * ci.price)),
-                            ci.note && React.createElement('div', { className: 'receipt-note' }, '>> NOTE: ' + ci.note)
+                            ci.note.trim() && React.createElement('div', { className: 'receipt-note' }, '>> NOTE: ' + ci.note.trim())
                           )),
                           React.createElement('div', { style: { fontWeight: 'bold', marginTop: 6 } }, 'TOTAL: R' + totalAmount + ' (' + paymentMethod + ')'),
                           React.createElement('div', { className: 'receipt-footer' }, 'Thank You For Eating With Us. Please collect your order at ' + storeName.toUpperCase() + '.')
@@ -2010,28 +2019,6 @@ jobs:
                             onChange: e => setStoreNameInput(e.target.value)
                           }),
                           React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Save Store / Invoice Name')
-                        )
-                      ),
-                      React.createElement('div', { className: 'card' },
-                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, '📝 Quick Note Presets (Checkout Chips)'),
-                        React.createElement('form', { onSubmit: handleAddPreset },
-                          React.createElement('input', {
-                            type: 'text',
-                            placeholder: 'Add quick note (e.g. No Mayo, Extra Peri-Peri)',
-                            value: newPresetText,
-                            onChange: e => setNewPresetText(e.target.value)
-                          }),
-                          React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Add Quick Note Chip')
-                        ),
-                        React.createElement('div', { style: { marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 8 } },
-                          notePresets.map(pr => React.createElement('div', { key: pr, style: { display: 'flex', alignItems: 'center', gap: 6, background: '#27272a', padding: '5px 10px', borderRadius: 999, fontSize: 13 } },
-                            React.createElement('span', null, pr),
-                            React.createElement('button', {
-                              type: 'button',
-                              onClick: () => handleDeletePreset(pr),
-                              style: { background: '#dc2626', color: '#fff', border: 'none', borderRadius: '50%', width: 20, height: 20, fontSize: 11, fontWeight: 'bold', cursor: 'pointer', lineHeight: '20px', padding: 0 }
-                            }, '✕')
-                          ))
                         )
                       ),
                       React.createElement('div', { className: 'card' },
@@ -2093,18 +2080,25 @@ jobs:
                           React.createElement('input', { type: 'text', placeholder: 'Item Name', value: newItemName, onChange: e => setNewItemName(e.target.value) }),
                           React.createElement('select', { value: newItemCat, onChange: e => setNewItemCat(e.target.value) }, categories.map(c => React.createElement('option', { key: c, value: c }, c))),
                           React.createElement('input', { type: 'number', placeholder: 'Price (R)', value: newItemPrice, onChange: e => setNewItemPrice(e.target.value) }),
+                          React.createElement('input', { type: 'text', placeholder: 'Quick-Tap Custom Options (comma-separated, e.g. Mild, Hot, No Sauce)', value: newItemPresets, onChange: e => setNewItemPresets(e.target.value) }),
                           React.createElement('button', { className: 'btn btn-green', type: 'submit', style: { width: '100%' } }, 'Add Item')
                         )
                       ),
                       React.createElement('div', { className: 'card' },
                         React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, 'Manage Menu Items'),
-                        menu.map(m => React.createElement('div', { key: m.id, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid #27272a' } },
-                          React.createElement('span', null, m.name, ' (R', m.price, ')'),
-                          React.createElement('div', { style: { display: 'flex', gap: 6 } },
-                            React.createElement('button', { className: 'btn btn-blue', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleEditMenuItem(m) }, 'Edit'),
-                            React.createElement('button', { className: 'btn btn-red', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleDeleteMenuItem(m.id) }, 'Delete')
-                          )
-                        ))
+                        menu.map(m => {
+                          const itemPresets = parsePresetsStr(m.presets);
+                          return React.createElement('div', { key: m.id, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid #27272a', gap: 8, flexWrap: 'wrap' } },
+                            React.createElement('div', null,
+                              React.createElement('div', { style: { fontWeight: 'bold' } }, m.name, ' (R', m.price, ')'),
+                              itemPresets.length > 0 && React.createElement('div', { style: { fontSize: 12, color: '#facc15', marginTop: 2 } }, 'Quick options: ' + itemPresets.join(', '))
+                            ),
+                            React.createElement('div', { style: { display: 'flex', gap: 6 } },
+                              React.createElement('button', { className: 'btn btn-blue', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleEditMenuItem(m) }, 'Edit'),
+                              React.createElement('button', { className: 'btn btn-red', style: { padding: '4px 8px', fontSize: 12 }, onClick: () => handleDeleteMenuItem(m.id) }, 'Delete')
+                            )
+                          );
+                        })
                       )
                     ) : role === 'SALES' && isServerTab ? React.createElement('div', null,
                       React.createElement('h3', { style: { color: '#facc15' } }, 'Live Sales Report'),
@@ -2379,9 +2373,6 @@ jobs:
                   elif path == "/api/categories":
                       with lock:
                           self._send_json(200, categories)
-                  elif path == "/api/note_presets":
-                      with lock:
-                          self._send_json(200, note_presets)
                   elif path == "/api/counter":
                       with lock:
                           self._send_json(200, {"counter": counter})
@@ -2401,7 +2392,7 @@ jobs:
                       self._send_json(404, {"error": "Not found"})
 
               def do_POST(self):
-                  global orders, stock, menu, categories, note_presets, counter
+                  global orders, stock, menu, categories, counter
                   path = urlparse(self.path).path
                   try:
                       data = self._read_json()
@@ -2490,7 +2481,7 @@ jobs:
                   elif path == "/api/menu":
                       with lock:
                           if isinstance(data, list):
-                              menu = data
+                              menu = normalize_menu_list(data)
                               save(F_MEN, menu)
                           self._send_json(200, {"ok": True})
 
@@ -2500,13 +2491,6 @@ jobs:
                               categories = data
                               save(F_CAT, categories)
                           self._send_json(200, {"ok": True})
-
-                  elif path == "/api/note_presets":
-                      with lock:
-                          if isinstance(data, list):
-                              note_presets = [str(x).strip() for x in data if str(x).strip()]
-                              save(F_PRESETS, note_presets)
-                          self._send_json(200, {"ok": True, "note_presets": note_presets})
 
                   elif path == "/api/counter":
                       with lock:
@@ -2672,8 +2656,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 9140001
-                  versionName "9.14.00.01"
+                  versionCode 9140002
+                  versionName "9.14.00.02"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2775,11 +2759,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.14.00.01 AAB
+      - name: Build Signed Release v9.14.00.02 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.14.00.01_AAB
+          name: Chowdown_v9.14.00.02_AAB
           path: app/build/outputs/bundle/release/*.aab
