@@ -35,7 +35,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.13.03 Files
+      - name: Generate Project Structure and Copy v9.12.13.04 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -51,7 +51,7 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.13.03
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.13.04
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time, re, hashlib
@@ -62,7 +62,7 @@ jobs:
               allow_reuse_address = True
               daemon_threads = True
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.13.03"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.13.04"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -915,7 +915,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.13.03</title>
+            <title>Chowdown v9.12.13.04</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -933,8 +933,8 @@ jobs:
               input, select, textarea{background:#27272a;color:#fafafa;padding:10px;border-radius:8px;border:1px solid #3f3f46;width:100%;margin-bottom:10px;font-size:16px;box-sizing:border-box}
               .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
               @media(max-width: 768px) { .grid { grid-template-columns: 1fr; } }
-              .receipt { background: #fef08a; color: #000; font-family: monospace; padding: 14px; border-radius: 8px; margin-bottom: 15px; font-size: 0.9em; }
-              .receipt-phone { font-weight: 800; font-size: 1.05em; }
+              .receipt { background: #fef08a; color: #000; font-family: monospace; padding: 12px; border-radius: 8px; margin-bottom: 15px; font-size: 0.76em; }
+              .receipt-phone { font-weight: 800; font-size: 1.02em; }
               .columns-grid{display:grid;grid-template-columns:repeat(3, 1fr);gap:12px}
               .col{border-radius:12px;padding:12px;min-height:60vh}
               .received-col{background:#ffffff;color:#000000;border:1px solid #e4e4e7}
@@ -965,7 +965,7 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.13.03");
+                const [appVersion, setAppVersion] = useState("v9.12.13.04");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [daysLeft, setDaysLeft] = useState(null);
@@ -1172,25 +1172,26 @@ jobs:
                   const payLabel = (methodVal || paymentMethod || "CASH").toUpperCase();
 
                   const ESC = '\x1b';
-                  const orderHeaderOn = ESC + '!' + '\x18';
-                  const phoneBoldOn = ESC + '!' + '\x08';
-                  const boldOn = ESC + 'E' + '\x01';
-                  const resetSize = ESC + '!' + '\x00' + ESC + 'M' + '\x00';
+                  const GS = '\x1d';
+                  const orderHeaderOn = ESC + '!' + '\x08' + ESC + 'M' + '\x01' + GS + '!' + '\x01';
+                  const phoneBoldOn = ESC + '!' + '\x08' + ESC + 'M' + '\x01';
+                  const boldCompactOn = ESC + '!' + '\x08' + ESC + 'M' + '\x01';
                   const compactFontB = ESC + '!' + '\x00' + ESC + 'M' + '\x01';
+                  const resetSize = GS + '!' + '\x00' + ESC + '!' + '\x00' + ESC + 'M' + '\x00';
 
-                  let text = `${orderHeaderOn}      ORDER #${orderNum}\n${resetSize}`;
+                  let text = `${orderHeaderOn}       ORDER #${orderNum}\n${resetSize}`;
 
                   if (phoneVal && phoneVal.trim() !== '') {
-                    text += `${phoneBoldOn}CELL: ${phoneVal.trim()}\n${resetSize}`;
+                    text += `${phoneBoldOn}CELL: ${phoneVal.trim()}\n`;
                   }
 
-                  text += `${boldOn}================================\n       ${headerName}       \n================================\n${compactFontB}Date: ${dateStr} | Time: ${timeStr} | ${payLabel}\n--------------------------------\n`;
+                  text += `${boldCompactOn}========================================\n         ${headerName}         \n========================================\n${compactFontB}Date: ${dateStr} | Time: ${timeStr} | ${payLabel}\n----------------------------------------\n`;
 
                   itemsList.forEach(i => {
                     text += `${compactFontB}${i.qty}x ${i.name} @ R${i.price} each = R${i.qty * i.price}\n`;
                   });
 
-                  text += `${boldOn}--------------------------------\n${orderHeaderOn}TOTAL: R${totalVal} (${payLabel})\n${resetSize}${boldOn}================================\n${compactFontB}  Thank You For Eating With Us  \nPlease collect your order at ${headerName}.\n${boldOn}================================\n\n\n${resetSize}`;
+                  text += `${boldCompactOn}----------------------------------------\n${orderHeaderOn}TOTAL: R${totalVal} (${payLabel})\n${resetSize}${boldCompactOn}========================================\n${compactFontB}    Thank You For Eating With Us    \nPlease collect your order at ${headerName}.\n${boldCompactOn}========================================\n\n\n${resetSize}`;
 
                   const safeBase64 = btoa(unescape(encodeURIComponent(text)));
                   const rawUrl = "rawbt:data:text/plain;base64," + safeBase64;
@@ -2419,8 +2420,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 9121303
-                  versionName "9.12.13.03"
+                  versionCode 9121304
+                  versionName "9.12.13.04"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2522,11 +2523,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.13.03 AAB
+      - name: Build Signed Release v9.12.13.04 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.13.03_AAB
+          name: Chowdown_v9.12.13.04_AAB
           path: app/build/outputs/bundle/release/*.aab
