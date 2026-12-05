@@ -3,8 +3,7 @@ name: Native Android Play Bundle Build
 on:
   push:
     branches:
-      - Commercial7
-      - Commercial8
+      - Commercial9
   workflow_dispatch:
 
 env:
@@ -35,7 +34,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.12.13.06 Files
+      - name: Generate Project Structure and Copy v9.13.00.01 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -51,7 +50,7 @@ jobs:
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.12.13.06
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.13.00.01
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time, re, hashlib
@@ -62,7 +61,7 @@ jobs:
               allow_reuse_address = True
               daemon_threads = True
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.12.13.06"
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.13.00.01"
           PORT = 8080
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
@@ -915,7 +914,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.12.13.06</title>
+            <title>Chowdown v9.13.00.01</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -937,7 +936,10 @@ jobs:
               .receipt-header { font-weight: 800; font-size: 1.4em; margin-bottom: 4px; }
               .receipt-phone { font-weight: 800; font-size: 1.05em; }
               .receipt-item { font-size: 0.7em; line-height: 1.35; }
+              .receipt-note { font-size: 0.68em; font-weight: 800; padding-left: 12px; line-height: 1.3; }
               .receipt-footer { font-size: 0.7em; line-height: 1.3; margin-top: 6px; }
+              .cart-line-box { background: #27272a; border: 1px solid #3f3f46; border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+              .note-input { background: #18181b; color: #facc15; border: 1px solid #52525b; padding: 8px 10px; border-radius: 8px; font-size: 14px; margin-bottom: 0; }
               .columns-grid{display:grid;grid-template-columns:repeat(3, 1fr);gap:12px}
               .col{border-radius:12px;padding:12px;min-height:60vh}
               .received-col{background:#ffffff;color:#000000;border:1px solid #e4e4e7}
@@ -968,7 +970,7 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.12.13.06");
+                const [appVersion, setAppVersion] = useState("v9.13.00.01");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [daysLeft, setDaysLeft] = useState(null);
@@ -978,7 +980,7 @@ jobs:
                 const [stock, setStock] = useState({});
                 const [orders, setOrders] = useState([]);
                 const [dailySalesHistory, setDailySalesHistory] = useState([]);
-                const [cart, setCart] = useState({});
+                const [cartLines, setCartLines] = useState([]);
                 const [paymentMethod, setPaymentMethod] = useState("CASH");
                 const [customerPhone, setCustomerPhone] = useState("");
                 const [currentCounter, setCurrentCounter] = useState(1);
@@ -994,6 +996,7 @@ jobs:
                 const isEditingSmsRef = useRef(false);
                 const isPollingRef = useRef(false);
                 const isSubmittingRef = useRef(false);
+                const lineSeqRef = useRef(1);
 
                 const setEditingSmsFlag = (val) => {
                   isEditingSmsRef.current = !!val;
@@ -1158,12 +1161,93 @@ jobs:
                   }
                 };
 
-                const cartItems = useMemo(() => {
-                  return Object.entries(cart).filter(([id, qty]) => qty > 0).map(([id, qty]) => {
-                    const item = menu.find(m => m.id === id);
-                    return { id, name: item ? item.name : id, qty, price: item ? item.price : 0, ticked: false };
+                const nextLineId = () => {
+                  const id = "line_" + lineSeqRef.current;
+                  lineSeqRef.current += 1;
+                  return id;
+                };
+
+                const addMenuItemToCart = (itemId) => {
+                  setKitchenStatusMsg("");
+                  setCartLines(prev => {
+                    const plainIdx = prev.findIndex(l => l.itemId === itemId && !(l.note || "").trim());
+                    if (plainIdx !== -1) {
+                      return prev.map((l, idx) => idx === plainIdx ? { ...l, qty: l.qty + 1 } : l);
+                    }
+                    return [...prev, { lineId: nextLineId(), itemId, qty: 1, note: "" }];
                   });
-                }, [cart, menu]);
+                };
+
+                const removeMenuItemFromCart = (itemId) => {
+                  setKitchenStatusMsg("");
+                  setCartLines(prev => {
+                    let targetIdx = -1;
+                    for (let i = prev.length - 1; i >= 0; i--) {
+                      if (prev[i].itemId === itemId && !(prev[i].note || "").trim()) {
+                        targetIdx = i;
+                        break;
+                      }
+                    }
+                    if (targetIdx === -1) {
+                      for (let i = prev.length - 1; i >= 0; i--) {
+                        if (prev[i].itemId === itemId) {
+                          targetIdx = i;
+                          break;
+                        }
+                      }
+                    }
+                    if (targetIdx === -1) return prev;
+                    const target = prev[targetIdx];
+                    if (target.qty <= 1) {
+                      return prev.filter((_, idx) => idx !== targetIdx);
+                    }
+                    return prev.map((l, idx) => idx === targetIdx ? { ...l, qty: l.qty - 1 } : l);
+                  });
+                };
+
+                const updateLineNote = (lineId, noteText) => {
+                  setCartLines(prev => prev.map(l => l.lineId === lineId ? { ...l, note: noteText } : l));
+                };
+
+                const splitCartLine = (lineId) => {
+                  setCartLines(prev => {
+                    const idx = prev.findIndex(l => l.lineId === lineId);
+                    if (idx === -1 || prev[idx].qty <= 1) return prev;
+                    const source = prev[idx];
+                    const updatedSource = { ...source, qty: source.qty - 1 };
+                    const newLine = { lineId: nextLineId(), itemId: source.itemId, qty: 1, note: "" };
+                    const next = [...prev];
+                    next.splice(idx, 1, updatedSource, newLine);
+                    return next;
+                  });
+                };
+
+                const removeCartLine = (lineId) => {
+                  setCartLines(prev => prev.filter(l => l.lineId !== lineId));
+                };
+
+                const menuQtyMap = useMemo(() => {
+                  const map = {};
+                  cartLines.forEach(l => {
+                    map[l.itemId] = (map[l.itemId] || 0) + l.qty;
+                  });
+                  return map;
+                }, [cartLines]);
+
+                const cartItems = useMemo(() => {
+                  return cartLines.filter(l => l.qty > 0).map(l => {
+                    const item = menu.find(m => m.id === l.itemId);
+                    return {
+                      lineId: l.lineId,
+                      id: l.itemId,
+                      name: item ? item.name : l.itemId,
+                      qty: l.qty,
+                      price: item ? item.price : 0,
+                      note: (l.note || "").trim(),
+                      ticked: false
+                    };
+                  });
+                }, [cartLines, menu]);
 
                 const totalAmount = cartItems.reduce((sum, item) => sum + (item.qty * item.price), 0);
 
@@ -1183,6 +1267,7 @@ jobs:
                   const boldCompactOn = ESC + '!' + '\x08' + ESC + 'M' + '\x01';
                   const compactFontB = ESC + '!' + '\x00' + ESC + 'M' + '\x01';
                   const smallItemsOn = ESC + '!' + '\x01' + ESC + 'M' + '\x01' + ESC + '3' + '\x12' + GS + '!' + '\x00';
+                  const smallNoteOn = ESC + '!' + '\x09' + ESC + 'M' + '\x01' + ESC + '3' + '\x12' + GS + '!' + '\x00';
                   const smallFooterOn = ESC + '!' + '\x01' + ESC + 'M' + '\x01' + ESC + '3' + '\x10' + GS + '!' + '\x00';
                   const resetLineSpacing = ESC + '2';
                   const resetSize = GS + '!' + '\x00' + ESC + '!' + '\x00' + ESC + 'M' + '\x00' + ESC + '2';
@@ -1196,7 +1281,11 @@ jobs:
                   text += `${boldCompactOn}========================================\n${storeHeaderBigOn}   ${headerName}\n${resetSize}${boldCompactOn}========================================\n${compactFontB}Date: ${dateStr} | Time: ${timeStr} | ${payLabel}\n----------------------------------------\n${smallItemsOn}`;
 
                   itemsList.forEach(i => {
-                    text += `${i.qty}x ${i.name} @ R${i.price} ea = R${i.qty * i.price}\n`;
+                    text += `${smallItemsOn}${i.qty}x ${i.name} @ R${i.price} ea = R${i.qty * i.price}\n`;
+                    const cleanNote = (i.note || "").trim();
+                    if (cleanNote) {
+                      text += `${smallNoteOn}   >> NOTE: ${cleanNote}\n`;
+                    }
                   });
 
                   text += `${resetLineSpacing}${boldCompactOn}----------------------------------------\n${totalBigOn}TOTAL: R${totalVal} (${payLabel})\n${resetSize}${boldCompactOn}========================================\n${smallFooterOn}      Thank You For Eating With Us      \n  Please collect your order at ${headerName}.\n${resetLineSpacing}${boldCompactOn}========================================\n\n\n${resetSize}`;
@@ -1211,14 +1300,21 @@ jobs:
                   isSubmittingRef.current = true;
                   setIsSubmittingOrder(true);
 
-                  const itemsSnapshot = cartItems.map(it => ({ ...it }));
+                  const itemsSnapshot = cartItems.map(it => ({
+                    id: it.id,
+                    name: it.name,
+                    qty: it.qty,
+                    price: it.price,
+                    note: it.note,
+                    ticked: false
+                  }));
                   const totalSnapshot = totalAmount;
                   const paySnapshot = paymentMethod;
                   const phoneSnapshot = customerPhone.trim();
                   const optimisticNum = currentCounter;
                   const nowStamp = new Date().toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-                  setCart({});
+                  setCartLines([]);
                   setCustomerPhone("");
                   setPaymentMethod("CASH");
                   setCurrentCounter(optimisticNum + 1);
@@ -1745,13 +1841,40 @@ jobs:
                           React.createElement('div', { style: { color: '#facc15' } }, 'R', item.price, ' (Stock: ', stock[item.id] || 0, ')')
                         ),
                         React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
-                          React.createElement('button', { className: 'btn btn-zinc', onClick: () => { setKitchenStatusMsg(""); setCart(c => ({ ...c, [item.id]: Math.max(0, (c[item.id] || 0) - 1) })); } }, '-'),
-                          React.createElement('span', { style: { fontSize: 18, fontWeight: 'bold', width: 20, textAlign: 'center' } }, cart[item.id] || 0),
-                          React.createElement('button', { className: 'btn btn-yellow', onClick: () => { setKitchenStatusMsg(""); setCart(c => ({ ...c, [item.id]: (c[item.id] || 0) + 1 })); } }, '+')
+                          React.createElement('button', { className: 'btn btn-zinc', onClick: () => removeMenuItemFromCart(item.id) }, '-'),
+                          React.createElement('span', { style: { fontSize: 18, fontWeight: 'bold', width: 20, textAlign: 'center' } }, menuQtyMap[item.id] || 0),
+                          React.createElement('button', { className: 'btn btn-yellow', onClick: () => addMenuItemToCart(item.id) }, '+')
                         )
                       )),
                       cartItems.length > 0 && React.createElement('div', { className: 'card', style: { border: '2px solid #facc15' } },
-                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, '💳 Payment Method'),
+                        React.createElement('h4', { style: { color: '#facc15', margin: '0 0 10px 0' } }, '📝 Item Customisation Notes'),
+                        cartItems.map(ci => React.createElement('div', { key: ci.lineId, className: 'cart-line-box' },
+                          React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8, flexWrap: 'wrap' } },
+                            React.createElement('span', { style: { fontWeight: 'bold', fontSize: 15 } }, ci.qty + 'x ' + ci.name + ' (R' + (ci.qty * ci.price) + ')'),
+                            React.createElement('div', { style: { display: 'flex', gap: 6 } },
+                              ci.qty > 1 && React.createElement('button', {
+                                type: 'button',
+                                className: 'btn btn-blue',
+                                style: { padding: '4px 10px', fontSize: 12 },
+                                onClick: () => splitCartLine(ci.lineId)
+                              }, 'Split 1'),
+                              React.createElement('button', {
+                                type: 'button',
+                                className: 'btn btn-red',
+                                style: { padding: '4px 10px', fontSize: 12 },
+                                onClick: () => removeCartLine(ci.lineId)
+                              }, '✕')
+                            )
+                          ),
+                          React.createElement('input', {
+                            type: 'text',
+                            className: 'note-input',
+                            placeholder: '📝 Add item note (e.g. No tomato, extra cheese)...',
+                            value: ci.note,
+                            onChange: e => updateLineNote(ci.lineId, e.target.value)
+                          })
+                        )),
+                        React.createElement('h4', { style: { color: '#facc15', margin: '14px 0 10px 0' } }, '💳 Payment Method'),
                         React.createElement('div', { style: { display: 'flex', gap: 10, marginBottom: 14 } },
                           React.createElement('button', {
                             type: 'button',
@@ -1771,7 +1894,10 @@ jobs:
                         React.createElement('div', { className: 'receipt' },
                           React.createElement('div', { className: 'receipt-header' }, storeName.toUpperCase() + ' — ORDER #' + currentCounter + ' [' + paymentMethod + ']'),
                           customerPhone && React.createElement('div', { className: 'receipt-phone' }, 'Phone: ' + customerPhone),
-                          cartItems.map((ci, idx) => React.createElement('div', { key: idx, className: 'receipt-item' }, ci.qty + 'x ' + ci.name + ' - R' + (ci.qty * ci.price))),
+                          cartItems.map((ci, idx) => React.createElement('div', { key: idx },
+                            React.createElement('div', { className: 'receipt-item' }, ci.qty + 'x ' + ci.name + ' - R' + (ci.qty * ci.price)),
+                            ci.note && React.createElement('div', { className: 'receipt-note' }, '>> NOTE: ' + ci.note)
+                          )),
                           React.createElement('div', { style: { fontWeight: 'bold', marginTop: 6 } }, 'TOTAL: R' + totalAmount + ' (' + paymentMethod + ')'),
                           React.createElement('div', { className: 'receipt-footer' }, 'Thank You For Eating With Us. Please collect your order at ' + storeName.toUpperCase() + '.')
                         ),
@@ -1970,7 +2096,7 @@ jobs:
                         React.createElement('div', { className: 'col ready-col' },
                           React.createElement('div', { className: 'col-title' }, 'DONE / READY'),
                           React.createElement('div', { className: 'orders-grid' },
-                            readyOrders.length === 0 ? React.createElement('div', { style: { textAlign: 'center', color: 'rgba(0,0,0,0.6)', fontSize: 14, marginTop: 20, gridColumn: 'span 4' } }, 'No orders') :
+                            readyOrders.length === 0 ? React.createElement('div', { style: { textAlign: 'center', color: 'rgba(255,255,255,0.8)', fontSize: 14, marginTop: 20, gridColumn: 'span 4' } }, 'No orders') :
                             readyOrders.map(o => React.createElement('div', { key: o.num, className: 'order-box' }, '#' + o.num))
                           )
                         )
@@ -2060,9 +2186,12 @@ jobs:
                               React.createElement('span', { className: 'badge' }, formatStageLabel(o.status))
                             ),
                             o.phone && React.createElement('div', { style: { fontSize: 40, fontWeight: 'bold', color: '#4ade80', marginBottom: 10 } }, '📱 ' + o.phone),
-                            o.items.map((it, idx) => React.createElement('div', { key: idx, onClick: () => toggleItemTick(o.num, idx), style: { padding: '10px 12px', marginBottom: 8, borderRadius: 6, background: it.ticked ? '#064e3b' : '#27272a', color: it.ticked ? '#6ee7b7' : '#fafafa', cursor: 'pointer', fontWeight: 'bold', fontSize: 24, display: 'flex', alignItems: 'center', gap: 12 } },
-                              React.createElement('input', { type: 'checkbox', checked: !!it.ticked, readOnly: true, style: { width: 22, height: 22, cursor: 'pointer', accentColor: '#16a34a' } }),
-                              React.createElement('span', null, it.qty + 'x ' + it.name)
+                            o.items.map((it, idx) => React.createElement('div', { key: idx, onClick: () => toggleItemTick(o.num, idx), style: { padding: '10px 12px', marginBottom: 8, borderRadius: 6, background: it.ticked ? '#064e3b' : '#27272a', color: it.ticked ? '#6ee7b7' : '#fafafa', cursor: 'pointer', fontWeight: 'bold', fontSize: 24, display: 'flex', alignItems: 'flex-start', gap: 12 } },
+                              React.createElement('input', { type: 'checkbox', checked: !!it.ticked, readOnly: true, style: { width: 22, height: 22, marginTop: 4, cursor: 'pointer', accentColor: '#16a34a' } }),
+                              React.createElement('div', null,
+                                React.createElement('div', null, it.qty + 'x ' + it.name),
+                                it.note && React.createElement('div', { style: { fontSize: 18, color: '#facc15', marginTop: 4 } }, '📝 NOTE: ' + it.note)
+                              )
                             )),
                             React.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', marginTop: 12, alignItems: 'center', paddingTop: 8, borderTop: '1px solid #27272a' } },
                               React.createElement('span', { style: { fontWeight: 'bold', color: '#facc15' } }, 'R', o.total, ' (', (o.payment_method || 'CASH').toUpperCase(), ')'),
@@ -2429,8 +2558,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 9121306
-                  versionName "9.12.13.06"
+                  versionCode 9130001
+                  versionName "9.13.00.01"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2532,11 +2661,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.12.13.06 AAB
+      - name: Build Signed Release v9.13.00.01 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.12.13.06_AAB
+          name: Chowdown_v9.13.00.01_AAB
           path: app/build/outputs/bundle/release/*.aab
