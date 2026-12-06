@@ -34,7 +34,7 @@ jobs:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
           accept-android-sdk-licenses: true
 
-      - name: Generate Project Structure and Copy v9.14.00.02 Files
+      - name: Generate Project Structure and Copy v9.14.00.03 Files
         run: |
           rm -f app/src/main/AndroidManifest.xml
           mkdir -p app/src/main/java/org/chowdown/pos
@@ -43,14 +43,13 @@ jobs:
           mkdir -p app/src/main/assets
           mkdir -p app
 
-          cp -f *.html app/src/main/assets/ 2>/dev/null || true
           cp -f *.json app/src/main/assets/ 2>/dev/null || true
           cp -f *.txt app/src/main/assets/ 2>/dev/null || true
 
           cat << 'PYEOF' > app/src/main/python/pos_server.py
           #!/usr/bin/env python3
           # =========================================================
-          # CHOWDOWN - POS & KITCHEN SYSTEM v9.14.00.02
+          # CHOWDOWN - POS & KITCHEN SYSTEM v9.14.00.03
           # =========================================================
 
           import json, os, threading, socket, urllib.request, urllib.error, ssl, datetime, time, re, hashlib
@@ -61,8 +60,8 @@ jobs:
               allow_reuse_address = True
               daemon_threads = True
 
-          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.14.00.02"
-          PORT = 8080
+          APP_VERSION = os.environ.get("POS_APP_VERSION") or "v9.14.00.03"
+          PORT = int(os.environ.get("POS_PORT") or 8080)
           DIR = os.environ.get("POS_DATA_DIR") or os.path.dirname(os.path.abspath(__file__)) or "/storage/emulated/0/Chowdown_Data"
           os.makedirs(DIR, exist_ok=True)
           try:
@@ -136,10 +135,16 @@ jobs:
           def save(f, d):
               try:
                   os.makedirs(os.path.dirname(f), exist_ok=True)
-                  with open(f, "w", encoding="utf-8") as out:
+                  tmp_f = f + ".tmp"
+                  with open(tmp_f, "w", encoding="utf-8") as out:
                       json.dump(d, out)
+                  os.replace(tmp_f, f)
               except Exception:
-                  pass
+                  try:
+                      with open(f, "w", encoding="utf-8") as out:
+                          json.dump(d, out)
+                  except Exception:
+                      pass
 
           def _extract_days_from_key_text(raw_key):
               txt = str(raw_key or "").strip().upper()
@@ -393,10 +398,16 @@ jobs:
               save(F_STORE, cfg)
               return cfg
 
-          orders = load_json_safe(F_ORD, orders)
-          stock = load_json_safe(F_STK, stock)
+          loaded_orders = load_json_safe(F_ORD, orders)
+          if isinstance(loaded_orders, list):
+              orders = loaded_orders
+          loaded_stock = load_json_safe(F_STK, stock)
+          if isinstance(loaded_stock, dict):
+              stock = loaded_stock
           menu = normalize_menu_list(load_json_safe(F_MEN, menu))
-          categories = load_json_safe(F_CAT, categories)
+          loaded_cats = load_json_safe(F_CAT, categories)
+          if isinstance(loaded_cats, list) and loaded_cats:
+              categories = loaded_cats
           cnt_data = load_json_safe(F_CNT, {})
           if isinstance(cnt_data, dict) and "counter" in cnt_data:
               counter = cnt_data.get("counter", 1)
@@ -419,12 +430,13 @@ jobs:
           _server_started = False
           _server_ip = "127.0.0.1"
           _server_instance = None
+          _poller_started = False
 
           def detect_local_ip():
               ip = "127.0.0.1"
               try:
                   s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                  s.settimeout(2)
+                  s.settimeout(1)
                   s.connect(("8.8.8.8", 80))
                   candidate = s.getsockname()[0]
                   s.close()
@@ -942,7 +954,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Chowdown v9.14.00.02</title>
+            <title>Chowdown v9.14.00.03</title>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
             <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
             <style>
@@ -1015,7 +1027,7 @@ jobs:
                 const [role, setRole] = useState("ORDER");
                 const [isServerTab, setIsServerTab] = useState(false);
                 const [device, setDevice] = useState("PHONE");
-                const [appVersion, setAppVersion] = useState("v9.14.00.02");
+                const [appVersion, setAppVersion] = useState("v9.14.00.03");
                 const [serverIp, setServerIp] = useState("");
                 const [serverPort, setServerPort] = useState("8080");
                 const [daysLeft, setDaysLeft] = useState(null);
@@ -2355,7 +2367,7 @@ jobs:
                   elif path == "/display":
                       self._send_html(200, DISPLAY_HTML)
                   elif path == "/api/version":
-                      self._send_json(200, {"version": APP_VERSION})
+                      self._send_json(200, {"version": APP_VERSION, "port": PORT})
                   elif path == "/api/server_info":
                       self._send_json(200, {"ip": _server_ip, "port": PORT})
                   elif path == "/api/license_status":
@@ -2562,24 +2574,47 @@ jobs:
                   else:
                       self._send_json(404, {"ok": False, "error": "Not found"})
 
+          def _is_port_healthy(port_num):
+              try:
+                  with urllib.request.urlopen(f"http://127.0.0.1:{port_num}/api/version", timeout=1) as resp:
+                      return resp.status == 200
+              except Exception:
+                  return False
+
           def start_server():
-              global _server_started, _server_ip, _server_instance
+              global _server_started, _server_ip, _server_instance, _poller_started, PORT
               with _server_guard_lock:
-                  if _server_started:
+                  if _server_started and _is_port_healthy(PORT):
                       return True
-                  try:
-                      _server_ip = detect_local_ip()
-                      server = ReusableThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-                      _server_instance = server
+
+                  if _is_port_healthy(PORT):
                       _server_started = True
-                  except Exception as exc:
+                      return True
+
+                  _server_ip = detect_local_ip()
+                  bound_server = None
+                  for candidate_port in range(PORT, PORT + 10):
+                      try:
+                          srv = ReusableThreadingHTTPServer(("0.0.0.0", candidate_port), Handler)
+                          PORT = candidate_port
+                          bound_server = srv
+                          break
+                      except Exception as exc:
+                          print(f"[POS_SERVER] Port {candidate_port} busy ({exc}), trying next...")
+
+                  if bound_server is None:
                       _server_started = False
-                      print(f"[POS_SERVER] Failed to bind port {PORT}: {exc}")
                       return False
 
-              threading.Thread(target=_winsms_poller_loop, daemon=True).start()
-              threading.Thread(target=server.serve_forever, daemon=True).start()
-              return True
+                  _server_instance = bound_server
+                  _server_started = True
+                  threading.Thread(target=bound_server.serve_forever, daemon=True).start()
+
+                  if not _poller_started:
+                      _poller_started = True
+                      threading.Thread(target=_winsms_poller_loop, daemon=True).start()
+
+                  return True
 
           def run_server():
               return start_server()
@@ -2592,6 +2627,59 @@ jobs:
                   while True:
                       time.sleep(3600)
           PYEOF
+
+          cat << 'HTMLEOF' > app/src/main/assets/index.html
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Starting Chowdown POS...</title>
+            <style>
+              body { margin: 0; background: #09090b; color: #fafafa; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; text-align: center; padding: 20px; box-sizing: border-box; }
+              .spinner { width: 44px; height: 44px; border: 4px solid #27272a; border-top-color: #facc15; border-radius: 50%; animation: spin 0.9s linear infinite; margin-bottom: 18px; }
+              @keyframes spin { to { transform: rotate(360deg); } }
+              h2 { color: #facc15; margin: 0 0 8px 0; }
+              p { color: #a1a1aa; font-size: 14px; margin: 0 0 18px 0; }
+              button { background: #facc15; color: #000; border: none; border-radius: 10px; padding: 12px 20px; font-size: 15px; font-weight: 700; cursor: pointer; display: none; }
+            </style>
+          </head>
+          <body>
+            <div class="spinner"></div>
+            <h2>Starting Chowdown POS...</h2>
+            <p id="status">Connecting to local POS server...</p>
+            <button id="retryBtn" onclick="manualRetry()">Tap to Retry</button>
+            <script>
+              let attempts = 0;
+              async function checkServer() {
+                attempts++;
+                for (let p = 8080; p <= 8085; p++) {
+                  try {
+                    const ctrl = new AbortController();
+                    const timer = setTimeout(() => ctrl.abort(), 800);
+                    const res = await fetch('http://127.0.0.1:' + p + '/api/version?t=' + Date.now(), { cache: 'no-store', signal: ctrl.signal });
+                    clearTimeout(timer);
+                    if (res.ok) {
+                      window.location.replace('http://127.0.0.1:' + p + '/');
+                      return;
+                    }
+                  } catch (e) {}
+                }
+                if (attempts >= 6) {
+                  document.getElementById('status').textContent = 'Still starting background service (attempt ' + attempts + ')...';
+                  document.getElementById('retryBtn').style.display = 'inline-block';
+                }
+                setTimeout(checkServer, 600);
+              }
+              function manualRetry() {
+                document.getElementById('status').textContent = 'Reconnecting...';
+                checkServer();
+              }
+              checkServer();
+            </script>
+          </body>
+          </html>
+          HTMLEOF
 
           cat << 'EOF' > gradle.properties
           android.useAndroidX=true
@@ -2656,8 +2744,8 @@ jobs:
                   applicationId "org.chowdown.pos"
                   minSdk 24
                   targetSdk 36
-                  versionCode 9140002
-                  versionName "9.14.00.02"
+                  versionCode 9140003
+                  versionName "9.14.00.03"
 
                   def pepperVal = (System.getenv("LICENSE_PEPPER") ?: "chowdown_default_pepper").replace("\\", "\\\\").replace('"', '\\"')
                   buildConfigField "String", "LICENSE_PEPPER", "\"${pepperVal}\""
@@ -2735,7 +2823,8 @@ jobs:
                   <activity
                       android:name=".MainActivity"
                       android:configChanges="orientation|screenSize|keyboardHidden"
-                      android:exported="true">
+                      android:exported="true"
+                      android:launchMode="singleTask">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -2759,11 +2848,11 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
 
-      - name: Build Signed Release v9.14.00.02 AAB
+      - name: Build Signed Release v9.14.00.03 AAB
         run: gradle bundleRelease --no-daemon --refresh-dependencies
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chowdown_v9.14.00.02_AAB
+          name: Chowdown_v9.14.00.03_AAB
           path: app/build/outputs/bundle/release/*.aab
