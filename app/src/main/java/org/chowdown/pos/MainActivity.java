@@ -40,8 +40,8 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
-import java.net.InetSocketAddress;
-import java.net.Socket;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.ParseException;
@@ -51,6 +51,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -63,8 +64,11 @@ public class MainActivity extends AppCompatActivity {
     private static final String KEY_LAST_SEEN_DATE = "last_seen_date_yyyymmdd";
 
     private WebView webView;
+    private TextView loadingBanner;
     private File dataDir;
     private volatile boolean pageLoaded = false;
+    private volatile int activeServerPort = 8080;
+    private final AtomicBoolean serverBootInProgress = new AtomicBoolean(false);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -80,6 +84,49 @@ public class MainActivity extends AppCompatActivity {
         } else {
             showLicenseActivationScreen();
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+            // Automatically recover if Android killed the background server or WebView overnight
+            new Thread(() -> {
+                int healthyPort = findHealthyServerPort();
+                if (healthyPort == -1) {
+                    runOnUiThread(() -> {
+                        if (loadingBanner != null) {
+                            loadingBanner.setText("Reconnecting Chowdown POS...");
+                            loadingBanner.setVisibility(ViewGroup.VISIBLE);
+                        }
+                    });
+                    pageLoaded = false;
+                    startPythonServer(loadingBanner);
+                } else {
+                    activeServerPort = healthyPort;
+                    String targetBase = "http://127.0.0.1:" + healthyPort;
+                    runOnUiThread(() -> {
+                        if (webView == null || isFinishing() || isDestroyed()) return;
+                        String currentUrl = webView.getUrl();
+                        if (currentUrl == null || !currentUrl.startsWith(targetBase)) {
+                            pageLoaded = false;
+                            webView.loadUrl(targetBase + "/");
+                        } else if (loadingBanner != null) {
+                            loadingBanner.setVisibility(ViewGroup.GONE);
+                        }
+                    });
+                }
+            }, "ChowdownResumeWatchdog").start();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            webView.onPause();
+        }
+        super.onPause();
     }
 
     private String getRawAndroidId() {
@@ -570,13 +617,26 @@ public class MainActivity extends AppCompatActivity {
         return true;
     }
 
-    private boolean isLocalServerListening() {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", 8080), 400);
-            return true;
-        } catch (Exception e) {
-            return false;
+    private int findHealthyServerPort() {
+        for (int port = 8080; port <= 8085; port++) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL("http://127.0.0.1:" + port + "/api/version");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(400);
+                conn.setReadTimeout(400);
+                conn.setRequestMethod("GET");
+                if (conn.getResponseCode() == 200) {
+                    return port;
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
         }
+        return -1;
     }
 
     private void launchPosApp() {
@@ -586,7 +646,7 @@ public class MainActivity extends AppCompatActivity {
         container.setOrientation(LinearLayout.VERTICAL);
         container.setBackgroundColor(Color.parseColor("#09090B"));
 
-        TextView loadingBanner = new TextView(this);
+        loadingBanner = new TextView(this);
         loadingBanner.setText("Starting Chowdown POS...");
         loadingBanner.setTextColor(Color.parseColor("#FACC15"));
         loadingBanner.setBackgroundColor(Color.parseColor("#18181B"));
@@ -594,6 +654,11 @@ public class MainActivity extends AppCompatActivity {
         loadingBanner.setTypeface(null, Typeface.BOLD);
         loadingBanner.setGravity(Gravity.CENTER);
         loadingBanner.setPadding(dp(12), dp(12), dp(12), dp(12));
+        loadingBanner.setOnClickListener(v -> {
+            loadingBanner.setText("Retrying POS connection...");
+            pageLoaded = false;
+            startPythonServer(loadingBanner);
+        });
         container.addView(loadingBanner, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -621,9 +686,13 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                if (url != null && url.startsWith("http://127.0.0.1:8080")) {
+                if (url != null && url.startsWith("http://127.0.0.1:")) {
                     pageLoaded = true;
-                    runOnUiThread(() -> loadingBanner.setVisibility(ViewGroup.GONE));
+                    runOnUiThread(() -> {
+                        if (loadingBanner != null) {
+                            loadingBanner.setVisibility(ViewGroup.GONE);
+                        }
+                    });
                 }
             }
 
@@ -635,10 +704,10 @@ public class MainActivity extends AppCompatActivity {
                 if (handleExternalUrl(failingUrl)) {
                     return;
                 }
-                if (!pageLoaded && failingUrl.startsWith("http://127.0.0.1:8080")) {
+                if (!pageLoaded && failingUrl.startsWith("http://127.0.0.1:")) {
                     view.postDelayed(() -> {
                         if (!pageLoaded && !isFinishing() && !isDestroyed()) {
-                            view.loadUrl("http://127.0.0.1:8080/");
+                            view.loadUrl("http://127.0.0.1:" + activeServerPort + "/");
                         }
                     }, 500);
                     return;
@@ -695,7 +764,10 @@ public class MainActivity extends AppCompatActivity {
         }, "ChowdownHttpServer").start();
     }
 
-    private void startPythonServer(TextView loadingBanner) {
+    private void startPythonServer(TextView banner) {
+        if (!serverBootInProgress.compareAndSet(false, true)) {
+            return;
+        }
         new Thread(() -> {
             try {
                 if (!Python.isStarted()) {
@@ -719,22 +791,31 @@ public class MainActivity extends AppCompatActivity {
                     environ.callAttr("__setitem__", "POS_EXPIRY_DATE", expiresAt);
                 }
 
-                if (!isLocalServerListening()) {
+                int healthyPort = findHealthyServerPort();
+                if (healthyPort == -1) {
                     invokePythonStartServer(py);
                 }
 
                 int attempts = 0;
                 while (!isFinishing() && !isDestroyed()) {
-                    if (isLocalServerListening()) {
+                    healthyPort = findHealthyServerPort();
+                    if (healthyPort != -1) {
+                        activeServerPort = healthyPort;
+                        final String targetUrl = "http://127.0.0.1:" + healthyPort + "/";
                         runOnUiThread(() -> {
                             if (!isFinishing() && !isDestroyed() && webView != null) {
-                                webView.loadUrl("http://127.0.0.1:8080/");
+                                webView.loadUrl(targetUrl);
                             }
                         });
                         return;
                     }
                     attempts++;
-                    if (attempts % 20 == 0) {
+                    if (attempts % 12 == 0) {
+                        runOnUiThread(() -> {
+                            if (banner != null) {
+                                banner.setText("Starting Chowdown POS... (Tap to Retry)");
+                            }
+                        });
                         invokePythonStartServer(py);
                     }
                     Thread.sleep(250);
@@ -742,10 +823,12 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 e.printStackTrace();
                 runOnUiThread(() -> {
-                    if (loadingBanner != null) {
-                        loadingBanner.setText("Error starting POS server: " + e.getMessage());
+                    if (banner != null) {
+                        banner.setText("Error starting POS server: " + e.getMessage());
                     }
                 });
+            } finally {
+                serverBootInProgress.set(false);
             }
         }, "ChowdownPyInit").start();
     }
